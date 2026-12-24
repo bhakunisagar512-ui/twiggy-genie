@@ -1,0 +1,64 @@
+import { useEffect, useRef, useState } from "react";
+import { ArrowUp, Sparkles } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { pendingPreview, useChat } from "@/hooks/useChat";
+import { cn } from "@/lib/utils";
+import { ConfirmCard, RestaurantCards } from "./Cards";
+import { ToolTrace } from "./ToolTrace";
+
+const SUGGESTIONS = [
+  "Order something spicy under ₹300 that arrives in 30 minutes",
+  "A light, healthy lunch under ₹250",
+  "Show me my previous order",
+  "Track my order",
+];
+
+export function ChatPage({ chat }: { chat: ReturnType<typeof useChat> }) {
+  const { messages, busy, error, send } = chat;
+  const [text, setText] = useState("");
+  const end = useRef<HTMLDivElement>(null);
+  useEffect(() => end.current?.scrollIntoView({ behavior: "smooth" }), [messages]);
+  const preview = busy ? null : pendingPreview(messages);
+  const submit = () => { const t = text.trim(); if (t) { setText(""); send(t); } };
+
+  return (
+    <div className="flex h-full flex-col">
+      <div className="scroll-thin flex-1 space-y-5 overflow-y-auto px-4 py-6 md:px-8">
+        {!messages.length && (
+          <div className="mx-auto mt-16 max-w-xl text-center animate-fadeUp">
+            <div className="mx-auto mb-4 flex h-14 w-14 items-center justify-center rounded-2xl bg-brand-500 text-white shadow-lg shadow-brand-500/30"><Sparkles /></div>
+            <h2 className="text-2xl font-extrabold">What are you craving?</h2>
+            <p className="mt-1 text-slate-500">Tell Genie in plain words. It respects your diet, allergens and budget — and never orders without your yes.</p>
+            <div className="mt-6 grid gap-2 sm:grid-cols-2">
+              {SUGGESTIONS.map((s) => (<button key={s} onClick={() => send(s)} className="rounded-xl border border-slate-200 p-3 text-left text-sm hover:border-brand-500 hover:bg-brand-50">{s}</button>))}
+            </div>
+          </div>
+        )}
+        {messages.map((m, i) => (
+          <div key={m.id} className={cn("flex animate-fadeUp", m.role === "user" ? "justify-end" : "justify-start")}>
+            <div className={cn("max-w-[85%]", m.role === "user" ? "rounded-2xl rounded-br-md bg-brand-500 px-4 py-2.5 text-white" : "w-full")}>
+              {m.role === "assistant" && <ToolTrace events={m.trace} />}
+              {(m.text || m.streaming) && (
+                <div className={cn("whitespace-pre-wrap text-[15px] leading-relaxed", m.role === "assistant" && "rounded-2xl rounded-bl-md bg-slate-50 px-4 py-2.5")}>
+                  {m.text || <span className="inline-flex gap-1"><i className="h-1.5 w-1.5 animate-bounce rounded-full bg-slate-400" /><i className="h-1.5 w-1.5 animate-bounce rounded-full bg-slate-400 [animation-delay:.15s]" /><i className="h-1.5 w-1.5 animate-bounce rounded-full bg-slate-400 [animation-delay:.3s]" /></span>}
+                </div>
+              )}
+              {m.role === "assistant" && <RestaurantCards events={m.trace} onAsk={send} />}
+              {m.role === "assistant" && i === messages.length - 1 && preview && <ConfirmCard preview={preview} busy={busy} onAsk={send} />}
+            </div>
+          </div>
+        ))}
+        {error && <div className="mx-auto max-w-md rounded-xl bg-red-50 p-3 text-sm text-red-700">{error}</div>}
+        <div ref={end} />
+      </div>
+      <div className="border-t border-slate-100 p-4">
+        <div className="mx-auto flex max-w-3xl items-end gap-2 rounded-2xl border border-slate-200 bg-white p-2 shadow-sm focus-within:border-brand-500">
+          <textarea value={text} rows={1} onChange={(e) => setText(e.target.value)} placeholder="Ask Genie to order, modify, track or cancel…"
+            onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); submit(); } }}
+            className="max-h-32 flex-1 resize-none bg-transparent px-2 py-2 text-sm outline-none" />
+          <Button size="icon" className="h-9 w-9 rounded-xl" disabled={busy || !text.trim()} onClick={submit} aria-label="Send"><ArrowUp className="h-4 w-4" /></Button>
+        </div>
+      </div>
+    </div>
+  );
+}

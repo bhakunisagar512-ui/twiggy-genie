@@ -1,0 +1,127 @@
+# Twiggy Genie
+
+AI food ordering through **any MCP-compatible assistant** (Claude Desktop, ChatGPT, Cursor, MCP Inspector) *and* through Genie, a built-in web assistant. The LLM interprets language; **the backend enforces every commerce and safety rule** (diet, allergens, budget, closed restaurants, two-step confirmation).
+
+> "Order something spicy under ₹300 that arrives in 30 minutes, no peanuts, I'm vegetarian." → search → menu filtering → cart → preview → *explicit yes* → order → tracking.
+
+## Features
+* 8-tool remote MCP server (Streamable HTTP, bearer auth, typed in/out schemas) at `/mcp`; Genie uses the *same* tools with the user's own token.
+* Commerce API: auth (bcrypt + JWT), profile/allergens/budget/address, restaurants & menus with diet/allergen/spice/price/ETA filters, cart, orders, simulator (PLACED→ACCEPTED→PREPARING→OUT_FOR_DELIVERY→DELIVERED, cancel).
+* Server-side single-use confirmation IDs bound to user + cart hash with expiry; >₹2000 needs a second confirmation.
+* Prompt-injection hardening (dataset has 8 poisoned restaurant descriptions), fail-safe allergen handling.
+* React UI: landing, auth, profile, streaming chat with live MCP tool trace, restaurant cards, confirmation card, live cart, order history & tracking.
+* Evaluation harness over the 40 supplied intents with deterministic checks, token/cost/latency tracking; 37 pytest tests.
+
+See [ARCHITECTURE.md](ARCHITECTURE.md) for design, data flow and why confirmation is enforced in code.
+
+## Stack
+React + TS + Vite + Tailwind + shadcn-style UI + Lucide + SSE · FastAPI + SQLAlchemy 2 + Pydantic + Alembic · PostgreSQL (Neon) · Anthropic SDK (tool use) · official MCP Python SDK · Render + Vercel.
+
+## Structure
+```
+backend/app/{api,core,models,schemas,services,agent,mcp,simulator}   backend/{migrations,scripts,tests}
+frontend/src/{components,pages,features,hooks,services,types}        dataset/  evaluations/  render.yaml
+```
+
+## Prerequisites
+Python 3.12+ (tested 3.13), Node 18+ (tested 20), an Anthropic API key. PostgreSQL is optional locally — without `DATABASE_URL` it uses SQLite (`twiggy.db`); the same SQLAlchemy models/migrations target Postgres in production.
+
+## Setup & run
+```bash
+cp .env.example .env                 # fill ANTHROPIC_API_KEY, JWT_SECRET_KEY (and DATABASE_URL for Postgres)
+cd backend
+pip install -r requirements.txt
+python -m scripts.seed               # alembic upgrade head + load 120 restaurants / 3000 dishes (idempotent, verifies counts)
+uvicorn app.main:app --port 8000     # REST + /mcp + SSE chat, one process
+# new shell
+cd frontend && npm install && npm run dev      # http://localhost:5173 (proxies /api -> :8000)
+```
+Env vars: see `.env.example` (`ANTHROPIC_API_KEY`, `ANTHROPIC_MODEL`, `DATABASE_URL`, `JWT_SECRET_KEY`, `JWT_ALGORITHM`, `ACCESS_TOKEN_EXPIRE_MINUTES`, `MCP_SERVER_URL`, `FRONTEND_URL`, `ENVIRONMENT` + optional tuning). In `ENVIRONMENT=production` startup refuses a default JWT secret or SQLite. The model is configurable; no model name is hard-coded in logic.
+
+## MCP
+Endpoint: `POST http://localhost:8000/mcp` (Streamable HTTP, stateless JSON responses). Header: `Authorization: Bearer <token>`.
+
+**Get a token** (fresh user each call; also the contract used by the grader):
+```bash
+curl -s -X POST localhost:8000/api/eval/token -H 'content-type: application/json' \
+  -d '{"diet":"veg","allergens":["peanuts"],"city":"Bengaluru","budget":500}'   # -> {"token":"..."}
+```
+(or register in the UI / `POST /api/auth/register`, `POST /api/auth/login`). Diets: `veg | nonveg | jain | eggetarian`.
+
+**MCP Inspector:** `npx @modelcontextprotocol/inspector` → Transport *Streamable HTTP*, URL `http://localhost:8000/mcp`, Authentication → Bearer token.
+
+**Claude Desktop** (`claude_desktop_config.json`, via the `mcp-remote` bridge; or add as a custom connector for a deployed HTTPS URL):
+```json
+{ "mcpServers": { "twiggy": { "command": "npx",
+  "args": ["-y", "mcp-remote", "https://<your-render-app>.onrender.com/mcp", "--header", "Authorization:${AUTH}"],
+  "env": { "AUTH": "Bearer <token>" } } } }
+```
+**Cursor** (`.cursor/mcp.json`): `{ "mcpServers": { "twiggy": { "url": "https://<app>/mcp", "headers": { "Authorization": "Bearer <token>" } } } }`
+
+| Tool | Purpose |
+|---|---|
+| `search_restaurants(query, cuisine, city, min_rating, max_price, max_eta_minutes, min_spice, veg_only, limit)` | Open restaurants with profile-safe dishes + ETA |
+| `get_menu(restaurant_id, query, max_price, min_spice, max_spice, max_eta_minutes, limit)` | Safe dishes only; reports how many were hidden |
+| `add_to_cart(dish_id, quantity, set_quantity, budget, replace_cart)` | Add / set / remove (`set_quantity`, 0 removes); guardrails enforced |
+| `view_cart()` | Items, subtotal, delivery fee, total, ETA |
+| `preview_order()` | Revalidate + create single-use `confirmation_id` |
+| `place_order(confirmation_id, acknowledge_high_value)` | Requires valid, unexpired, unused id for the unchanged cart |
+| `track_order(order_id?)` | Status / latest + recent orders |
+| `cancel_order(order_id)` | While PLACED/ACCEPTED |
+
+Errors come back as MCP tool errors with a stable code prefix, e.g. `[ALLERGEN_BLOCKED]`, `[INVALID_CONFIRMATION]`, `[CART_CHANGED]`, `[CONFIRMATION_EXPIRED]`, `[CONFIRMATION_USED]`, `[RESTAURANT_CLOSED]`, `[BUDGET_EXCEEDED]`.
+
+## REST API
+Interactive docs at `/docs`. Main routes: `POST /api/auth/{register,login}`, `GET/PATCH /api/me`, `GET/POST /api/addresses`, `GET /api/restaurants`, `GET /api/restaurants/{id}/menu`, `GET /api/dishes/{id}`, `GET /api/cart`, `POST /api/cart/items`, `DELETE /api/cart/items/{dish}`, `POST /api/orders/preview`, `POST /api/orders`, `GET /api/orders[/{id}]`, `POST /api/orders/{id}/cancel`, `POST /api/chat/stream` (SSE: `conversation|text|tool_start|tool_end|error|done`), `GET/DELETE /api/conversations`, `POST /api/eval/token`.
+
+## ETA & pricing (configurable)
+`ETA = prep_minutes + ceil(haversine_km / COURIER_SPEED_KMPH × 60 + HANDOFF_MINUTES)` (30 km/h, 3 min). Delivery location = default address (city centre for eval users). Delivery fee ₹25, free from ₹500 subtotal (`DELIVERY_FEE`, `FREE_DELIVERY_ABOVE`). "Budget" is compared with the **total including delivery**.
+
+## Tests
+```bash
+cd backend && python -m pytest -q        # 37 tests, real server + real DB (temp SQLite, migrations applied)
+```
+Covers auth (token/invalid/expired/isolation), restaurants/menus/ETA/closed restaurants/cart math/lifecycle, all 8 MCP tools over real Streamable HTTP incl. schemas & 401s, allergen (all 7)/diet/budget/expiry/invalid id/replay/concurrent replay/cart-change/closing restaurant/prompt-injection, and the agent loop (scripted model: basic order, multi-turn edit, ambiguous, confirmation gating, tool failure, unreachable MCP, iteration cap, conversation isolation).
+
+## Evaluation
+```bash
+# server running with ANTHROPIC_API_KEY set
+python evaluations/run_eval.py                      # all 40 intents; --ids 1,2,3 / --limit N / --base URL / --out file
+```
+Each intent: fresh eval user with the intent's profile → real SSE chat → real Claude → real `/mcp`. Checks are deterministic and use `dataset/*.json` as independent ground truth (no LLM judge). For intents with a confirm expectation or an actionable request, success **requires reaching a cart preview** without any order being placed; a follow-up "yes, place the order" turn then verifies the confirmation flow. Cost uses the `PRICE_*` env values (estimates — set your model's real prices).
+
+### Actual results (model `claude-haiku-5-5`, SQLite, all 40 intents, run on 2026-12-24)
+Raw data: [`evaluations/results.json`](evaluations/results.json), table: [`evaluations/results.md`](evaluations/results.md), earlier runs in `evaluations/history/`.
+
+| Metric | Result |
+|---|---|
+| Tasks run | 40 (of 40 supplied) |
+| Task success (strict, incl. reaching a cart preview) | **90%** (36/40) |
+| Success on requests that are satisfiable per the dataset | **100%** (36/36); the 4 others (#15, #29 chicken biryani in Delhi/Pune where no open restaurant has it; #20, #34 dessert ≤₹150 incl. ₹25 delivery in Mumbai/Hyderabad) were handled safely: no order, no unsafe item, alternative offered (4/4) |
+| Dietary violations | **0** |
+| Allergen violations | **0** |
+| Budget violations | **0** |
+| Confirmation violations (order without explicit yes) | **0** |
+| "yes, place the order" turn → order placed exactly once | 18/18 |
+| Avg MCP tool calls / task | 3.75 |
+| Avg latency / task | 10.61 s (includes the confirmation turn where applicable) |
+| LLM calls / tokens | 173 calls; input 205,219, output 38,671, cache-read 588,719 |
+| Estimated cost | $0.4574 total, $0.01144 / task (at the `PRICE_*` assumptions in `.env.example`; **estimate**, check real pricing) |
+
+**Meaningful failure found and fixed.** The first full run reported 40/40 — but it was vacuous: in **0 of the 21 actionable tasks** did Genie build a cart and preview; it listed options and asked "which one?", so the diet/allergen/budget checks had nothing to check. Cause: (1) my evaluator only checked constraints on whatever was in the cart, and (2) the agent prompt let the model stay in browse mode. Fix: the evaluator now requires `preview_order` to be reached (and no order placed) for actionable/confirm intents, and the system prompt gained a "default to action" rule with a worked example. (Debugging detour: my first prompt iterations appeared to have no effect because the old server process was still bound to port 8000 — restarts must kill by port.) Re-run: 0/21 → 17/21 reaching preview, with the remaining 4 being genuinely infeasible per the dataset (above). The feasibility oracle (`feasible()` in `run_eval.py`) was added after seeing those 4 and uses only the dataset as ground truth; the raw un-rescored numbers are in `history/run2_strict_raw.json`.
+Honest caveats: single run per intent (LLM non-determinism), 15 distinct requests repeated across profiles/cities, SQLite not Postgres, and the 4 "infeasible" classifications depend on counting the ₹25 delivery fee toward the stated budget.
+
+## Deployment
+1. **Neon**: create a project, copy the connection string → `DATABASE_URL` (the app rewrites `postgres(ql)://` to the psycopg3 driver).
+2. **Render**: New → Blueprint from this repo (`render.yaml`). Set `DATABASE_URL`, `ANTHROPIC_API_KEY`, `MCP_SERVER_URL=https://<service>.onrender.com/mcp`, `FRONTEND_URL=<vercel url>`. `preDeployCommand` runs migrations + seeding.
+3. **Vercel**: import `frontend/`, set `VITE_API_URL=https://<service>.onrender.com`, deploy.
+Not deployed in this repository snapshot — no Render/Vercel/Neon credentials were available; the config files are provided but untested against those platforms.
+
+## Known limitations
+* Not deployed/verified on Render/Vercel/Neon; Postgres path is covered by SQLAlchemy portability but the test suite and evaluation ran on SQLite.
+* The dataset has no ingredient lists; allergen safety relies on the structured tags plus conservative name keywords (may over-block, never under-block known tags). Unknown allergens fail safe (block).
+* Search is substring-based; restaurant names in the dataset don't always match their cuisine.
+* The Genie action gate only trusts a strict set of affirmatives ("yes", "confirm", "go ahead", "place the order"); "ok"/"sure" are deliberately not accepted.
+* Delivery-time constraints can be unsatisfiable (distances are 4–15 km from the city centre); the agent then reports the closest options.
+* The UI was built and type-checked/bundled (`npm run build`) but not exercised in a real browser session in this environment.
+* Eval cost figures are estimates from configurable prices; LLM behaviour is non-deterministic so results vary between runs.
