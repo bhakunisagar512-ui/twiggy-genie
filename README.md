@@ -4,9 +4,11 @@ AI food ordering through **any MCP-compatible assistant** (Claude Desktop, ChatG
 
 > "Order something spicy under ₹300 that arrives in 30 minutes, no peanuts, I'm vegetarian." → search → menu filtering → cart → preview → *explicit yes* → order → tracking.
 
+**Live deployment** — frontend: https://twiggy-genie-snowy-eight.vercel.app/ · backend + MCP: https://twiggy-genie-api-tbg4.onrender.com (`/api/health`, `/mcp`) · database: Neon PostgreSQL (Alembic head `0003`). Verification evidence is under [Production deployment & testing](#production-deployment--testing).
+
 ## Features
 * 8-tool remote MCP server (Streamable HTTP, bearer auth, typed in/out schemas) at `/mcp`; Genie uses the *same* tools with the user's own token.
-* Commerce API: auth (bcrypt + JWT), profile/allergens/budget/address, restaurants & menus with diet/allergen/spice/price/ETA filters, cart, orders, simulator (PLACED→ACCEPTED→PREPARING→OUT_FOR_DELIVERY→DELIVERED, cancel).
+* Commerce API: auth (bcrypt + JWT), profile/allergens/budget/address, restaurants & menus with diet/allergen/spice/price/ETA filters, cart, orders, and an order lifecycle `PLACED → AWAITING_ACCEPTANCE → PREPARING → OUT_FOR_DELIVERY → DELIVERED` (plus `CANCELLED`) with a **3-minute, backend-authoritative cancellation window** and an explicit restaurant-acceptance event (see below).
 * Server-side single-use confirmation IDs bound to user + cart hash with expiry; >₹2000 needs a second confirmation.
 * Prompt-injection hardening (dataset has 8 poisoned restaurant descriptions), fail-safe allergen handling.
 * React UI: landing, auth, profile, streaming chat with live MCP tool trace, restaurant cards, confirmation card, live cart, order history & tracking.
@@ -15,8 +17,8 @@ AI food ordering through **any MCP-compatible assistant** (Claude Desktop, ChatG
 * **Smart alternatives**: closed-restaurant and over-budget errors list open, safe, affordable alternatives with a one-line reason each.
 * **English / Hindi** (+ Auto): preference saved per user, applies to chat and voice (STT language follows it; Hindi/Hinglish "yes" is accepted by the confirmation gate).
 * **Favorites** (restaurants and dishes), per-user, with a dedicated page.
-* **Order notifications & tracking**: "Order notifications (N unread)" tag with the latest update, orders list grouped by status, per-order timeline Placed → Accepted → Preparing → Out for delivery → Delivered (cancelled orders shown separately), read/unread state. Notifications are created only by real status changes (polling, no paid services).
-* Evaluation harness over the 40 supplied intents with deterministic checks, token/cost/latency tracking; 114 backend and 37 frontend tests.
+* **Order notifications & tracking**: "Order notifications (N unread)" tag with the latest update, orders list grouped by status, per-order timeline Placed → Awaiting restaurant → Preparing → Out for delivery → Delivered (cancelled orders shown separately), a live cancel countdown, read/unread state. Notifications are created only by real status changes (polling, no paid services).
+* Evaluation harness over the 40 supplied intents with deterministic checks, token/cost/latency tracking; 177 backend and 57 frontend tests.
 
 See [ARCHITECTURE.md](ARCHITECTURE.md) for design, data flow and why confirmation is enforced in code.
 
@@ -56,7 +58,7 @@ curl -s -X POST localhost:8000/api/eval/token -H 'content-type: application/json
 
 **MCP Inspector:** `npx @modelcontextprotocol/inspector` → Transport *Streamable HTTP*, URL `http://localhost:8000/mcp`, Authentication → Bearer token.
 
-**Claude Desktop** (`claude_desktop_config.json`, via the `mcp-remote` bridge; or add as a custom connector for a deployed HTTPS URL):
+**Claude Desktop** (`claude_desktop_config.json`, via the `mcp-remote` bridge; or add as a custom connector for a deployed HTTPS URL; *configuration documented, not independently tested with the client*):
 ```json
 { "mcpServers": { "twiggy": { "command": "npx",
   "args": ["-y", "mcp-remote", "https://<your-render-app>.onrender.com/mcp", "--header", "Authorization:${AUTH}"],
@@ -73,7 +75,7 @@ curl -s -X POST localhost:8000/api/eval/token -H 'content-type: application/json
 | `preview_order()` | Revalidate + create single-use `confirmation_id` |
 | `place_order(confirmation_id, acknowledge_high_value)` | Requires valid, unexpired, unused id for the unchanged cart |
 | `track_order(order_id?)` | Status / latest + recent orders |
-| `cancel_order(order_id)` | While PLACED/ACCEPTED |
+| `cancel_order(order_id)` | Only inside the 3-minute window after placement (status `PLACED`, before `cancellation_deadline`); refused afterwards / once accepted |
 
 Errors come back as MCP tool errors with a stable code prefix, e.g. `[ALLERGEN_BLOCKED]`, `[INVALID_CONFIRMATION]`, `[CART_CHANGED]`, `[CONFIRMATION_EXPIRED]`, `[CONFIRMATION_USED]`, `[RESTAURANT_CLOSED]`, `[BUDGET_EXCEEDED]`.
 
@@ -96,6 +98,14 @@ Lifecycle: `PLACED` → (3 minutes pass) `AWAITING_ACCEPTANCE` → (explicit res
 - **How acceptance is triggered (simulated environment):** (1) the simulator (`SIM_ENABLED=true`) plays a restaurant that answers `SIM_ACCEPT_SECONDS` (default 15; negative = never) after an order starts awaiting acceptance - an explicit accept call, not a side effect of the countdown; (2) `POST /api/internal/orders/{id}/accept` with header `X-Internal-Token`, enabled only when `INTERNAL_API_TOKEN` is set (otherwise 404; user JWTs are rejected). No real restaurant integration exists. With `SIM_ENABLED=false` and no token, orders stay in `AWAITING_ACCEPTANCE`.
 - Orders placed before this feature have `cancellation_deadline = NULL`: they never get a window (cancel -> `CANNOT_CANCEL`) and keep the old timer flow (`PLACED → ACCEPTED → PREPARING → ...`). Migration `0003` only adds two nullable columns.
 - API/MCP order objects gain `cancellation_deadline`, `cancellable`, `cancel_seconds_remaining`, `accepted_at`, `server_time` (UTC ISO 8601 with `Z`). The UI computes the countdown from `cancellation_deadline - server_time`, never from a frontend timer or the device clock.
+
+## Production deployment & testing
+Evidence gathered against the live deployment (smoke accounts created through `POST /api/eval/token`; simulated orders only, no real payment or restaurant fulfilment):
+* **Neon**: backup branch created, migration `0003` applied, verified `0003 (head)`, both new columns nullable `timestamptz`, all 9 pre-existing orders intact with NULL values.
+* **Render**: `/api/health` OK; routes include the new lifecycle; production order `TW3B70E9E3` ran `PLACED → AWAITING_ACCEPTANCE → PREPARING (simulator) → OUT_FOR_DELIVERY → DELIVERED`; deadline exactly 180 s after placement; cancel after the window returned `409 CANCELLATION_WINDOW_EXPIRED`; one notification per transition, no duplicates.
+* **Vercel**: live UI checked in a real browser (Edge/Playwright) at 320, 390 and 1440 px: login via token, orders list/detail, timeline, notifications, navigation, no horizontal overflow, no console errors. Order `TW30195CC4` was placed through the live chat flow; the countdown matched the backend deadline (also after a refresh), the Cancel button disappeared at expiry, "Waiting for restaurant confirmation" appeared, and the UI switched to Preparing when the simulator accepted (UI time = backend `accepted_at`).
+* **Voice (Deepgram STT/TTS)**: working in production — personally verified by the project owner after commit `b79c61b` (the `DEEPGRAM_API_KEY` whitespace fix). Status: PASS.
+* Not independently verified: MCP Inspector and Claude Desktop connections; `INTERNAL_API_TOKEN` is not configured (so manual acceptance is unavailable in production).
 
 ## Navigation & mobile layout
 **Routing.** A tiny hash router (`lib/route.ts`): `#/` Home (chat), `#/orders[/<id>]`, `#/notifications`, `#/favorites`, `#/profile`. Browser Back/Forward work, and order detail is deep-linkable.
@@ -120,8 +130,8 @@ python evaluations/run_eval.py                      # all 40 intents; --ids 1,2,
 ```
 Each intent: fresh eval user with the intent's profile → real SSE chat → real Claude → real `/mcp`. Checks are deterministic and use `dataset/*.json` as independent ground truth (no LLM judge). For intents with a confirm expectation or an actionable request, success **requires reaching a cart preview** without any order being placed; a follow-up "yes, place the order" turn then verifies the confirmation flow. Cost uses the `PRICE_*` env values (estimates — set your model's real prices).
 
-### Actual results (model `claude-haiku-5-5`, SQLite, all 40 intents, run on 2026-12-24)
-Raw data: [`evaluations/results.json`](evaluations/results.json), table: [`evaluations/results.md`](evaluations/results.md), earlier runs in `evaluations/history/`.
+### Actual results (model `claude-haiku-5-5`, isolated SQLite at migration `0003`, all 40 intents, run on 2026-12-27 against commit `cdd7e16`)
+Raw data: [`evaluations/results.json`](evaluations/results.json), table: [`evaluations/results.md`](evaluations/results.md); earlier runs, including the previous full run (2026-12-24, before the cancellation-window work), are in `evaluations/history/`. No agent, guardrail or cart code changed between the two full runs; the differences below are LLM non-determinism and the `0003` schema.
 
 | Metric | Result |
 |---|---|
@@ -133,10 +143,10 @@ Raw data: [`evaluations/results.json`](evaluations/results.json), table: [`evalu
 | Budget violations | **0** |
 | Confirmation violations (order without explicit yes) | **0** |
 | "yes, place the order" turn → order placed exactly once | 18/18 |
-| Avg MCP tool calls / task | 3.75 |
-| Avg latency / task | 10.61 s (includes the confirmation turn where applicable) |
-| LLM calls / tokens | 173 calls; input 205,219, output 38,671, cache-read 588,719 |
-| Estimated cost | $0.4574 total, $0.01144 / task (at the `PRICE_*` assumptions in `.env.example`; **estimate**, check real pricing) |
+| Avg MCP tool calls / task | 3.98 (previous run 3.75) |
+| Avg latency / task | 7.83 s (previous 10.61 s; includes the confirmation turn where applicable) |
+| LLM calls / tokens | 177 calls; input 223,047, output 38,476, cache-read 680,064, cache-write 3,864 |
+| Estimated cost | $0.4883 total, $0.01221 / task (at the `PRICE_*` assumptions in `.env.example`; **estimate**, check real pricing) |
 
 **Meaningful failure found and fixed.** The first full run reported 40/40 — but it was vacuous: in **0 of the 21 actionable tasks** did Genie build a cart and preview; it listed options and asked "which one?", so the diet/allergen/budget checks had nothing to check. Cause: (1) my evaluator only checked constraints on whatever was in the cart, and (2) the agent prompt let the model stay in browse mode. Fix: the evaluator now requires `preview_order` to be reached (and no order placed) for actionable/confirm intents, and the system prompt gained a "default to action" rule with a worked example. (Debugging detour: my first prompt iterations appeared to have no effect because the old server process was still bound to port 8000 — restarts must kill by port.) Re-run: 0/21 → 17/21 reaching preview, with the remaining 4 being genuinely infeasible per the dataset (above). The feasibility oracle (`feasible()` in `run_eval.py`) was added after seeing those 4 and uses only the dataset as ground truth; the raw un-rescored numbers are in `history/run2_strict_raw.json`.
 Honest caveats: single run per intent (LLM non-determinism), 15 distinct requests repeated across profiles/cities, SQLite not Postgres, and the 4 "infeasible" classifications depend on counting the ₹25 delivery fee toward the stated budget.
@@ -152,14 +162,17 @@ First-time setup:
 3. **Vercel**: import `frontend/`, set `VITE_API_URL=https://<service>.onrender.com`, deploy.
 `preDeployCommand` in `render.yaml` is only available on paid Render instance types; on the free plan run `python -m scripts.seed` once from a Render shell (or locally with the Neon `DATABASE_URL`) instead. The seed is idempotent and takes ~15 s against Neon.
 **Token-safety rule:** Genie sends the *user's* bearer token to `MCP_SERVER_URL`, so the app refuses any URL that is not this backend's own origin (`PUBLIC_BASE_URL`, or Render's automatic `RENDER_EXTERNAL_URL`), requires `https` and the exact path `/mcp` in production, and never follows redirects. A rejected URL disables Genie chat (REST/MCP keep working) and is logged at startup. Set `MCP_SERVER_URL=https://<your-service>.onrender.com/mcp` — never a guessed placeholder hostname.
-Not deployed in this repository snapshot — no Render/Vercel/Neon credentials were available; the config files are provided but untested against those platforms.
+Deployed: Neon (PostgreSQL, Alembic `0003`), Render (backend + `/mcp`, free instance, auto-deploys on push to `master`) and Vercel (frontend). Render does **not** run migrations on start on the free plan: apply new Alembic revisions to Neon *first* (`cd backend && alembic upgrade head` with the Neon `DATABASE_URL`), then let Render deploy, then Vercel. Migration `0003` is additive (two nullable columns) and was applied after creating a Neon backup branch.
 
 ## Known limitations
-* Not deployed on Render/Vercel. The unit/integration suite and the 40-intent evaluation ran on SQLite; the Neon PostgreSQL path was verified separately with a 27-check REST/MCP smoke test and a 23-check live-agent test (migration `0001`, seed, order placement, replay rejection, isolation), but those scripts are not part of the repo.
+* The automated suite and the 40-intent evaluation run on SQLite (isolated temp/scratch databases); PostgreSQL (Neon) behaviour was verified by migrations and read-only/smoke checks in production, but the concurrency tests (single-use confirmation, cancel-vs-accept) are SQLite-only.
 * The dataset has no ingredient lists; allergen safety relies on the structured tags plus conservative name keywords (may over-block, never under-block known tags). Unknown allergens fail safe (block).
 * Search is substring-based; restaurant names in the dataset don't always match their cuisine.
 * The Genie action gate only trusts a strict set of affirmatives ("yes", "confirm", "go ahead", "place the order"); "ok"/"sure" are deliberately not accepted.
 * Delivery-time constraints can be unsatisfiable (distances are 4–15 km from the city centre); the agent then reports the closest options.
-* Voice limits: Hindi speech output depends on a Hindi voice being installed in the user's browser/OS (Deepgram has none); echo from loudspeakers can trigger a false "interrupt" without headphones on devices with weak echo cancellation; the voice flow is utterance-based (not a continuous WebSocket stream), so there is a short pause after you stop talking; the Render free instance's cold start can delay the first request; the mic flow was verified with mocked media APIs and a live Deepgram API check, but not in a real browser with a real microphone in this environment.
-* The UI was built and type-checked/bundled (`npm run build`) but not exercised in a real browser session in this environment.
+* Voice limits: Hindi speech output depends on a Hindi voice being installed in the user's browser/OS (Deepgram has none); echo from loudspeakers can trigger a false "interrupt" without headphones on devices with weak echo cancellation; the voice flow is utterance-based (not a continuous WebSocket stream), so there is a short pause after you stop talking; the Render free instance's cold start can delay the first request; the mic flow was verified with mocked media APIs and a live Deepgram API check, but not in a real browser with a real microphone in this environment. Production voice (Deepgram STT/TTS) was personally verified by the project owner after commit `b79c61b` (status: PASS).
+* Manual restaurant acceptance (`POST /api/internal/orders/{id}/accept`) requires `INTERNAL_API_TOKEN`, which is **not configured** in production; there, orders reach `PREPARING` only through the simulator (`SIM_ACCEPT_SECONDS`, default 15 s after the window closes). Without a simulator or token an order would wait in `AWAITING_ACCEPTANCE` indefinitely. There is no real restaurant integration.
+* Live order tracking is polling-based (4 s on the Orders page), not push.
+* The MCP configuration snippets for Claude Desktop, Cursor and MCP Inspector are documented but were **not independently tested** with those clients; the MCP server is tested with the official Python MCP client over real Streamable HTTP.
+* Not implemented (optional extras, not in the brief): group ordering, time-of-day/weather suggestions, learned preference memory beyond profile + favorites + usual-order suggestions.
 * Eval cost figures are estimates from configurable prices; LLM behaviour is non-deterministic so results vary between runs.

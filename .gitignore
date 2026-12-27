@@ -6,3 +6,9 @@ node_modules/
 dist/
 .venv/
 evaluations/*.tmp
+
+# SQLite WAL/shared-memory sidecar files
+*.db-wal
+*.db-shm
+*.db-journal
+*.sqlite*
