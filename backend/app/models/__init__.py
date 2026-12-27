@@ -25,10 +25,12 @@ class User(Base):
     allergens: Mapped[list] = mapped_column(JSON, default=list)
     city: Mapped[str] = mapped_column(String(64), default="Bengaluru")
     default_budget: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    language: Mapped[str] = mapped_column(String(8), default="en", server_default="en")  # en | hi | auto
     is_eval: Mapped[bool] = mapped_column(Boolean, default=False)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
     addresses: Mapped[list["Address"]] = relationship(back_populates="user", cascade="all, delete-orphan")
-    __table_args__ = (CheckConstraint("diet in ('veg','nonveg','jain','eggetarian')", name="ck_user_diet"),)
+    __table_args__ = (CheckConstraint("diet in ('veg','nonveg','jain','eggetarian')", name="ck_user_diet"),
+                      CheckConstraint("language in ('en','hi','auto')", name="ck_user_language"))
 
 
 class Address(Base):
@@ -164,3 +166,30 @@ class Message(Base):
     content: Mapped[list | str] = mapped_column(JSON)  # Anthropic content blocks or plain text
     trace: Mapped[list | None] = mapped_column(JSON, nullable=True)  # UI tool trace for display
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+
+class Notification(Base):
+    """One row per REAL order status change (never fabricated). Unique per (order, status)."""
+    __tablename__ = "notifications"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    order_id: Mapped[str] = mapped_column(ForeignKey("orders.id", ondelete="CASCADE"), index=True)
+    status: Mapped[str] = mapped_column(String(20))
+    message: Mapped[str] = mapped_column(String(200))
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    read_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    __table_args__ = (UniqueConstraint("order_id", "status", name="uq_notification_order_status"),
+                      Index("ix_notification_user_read", "user_id", "read_at"))
+
+
+class Favorite(Base):
+    """A user's favorite restaurant OR dish (exactly one of the two columns is set)."""
+    __tablename__ = "favorites"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    restaurant_id: Mapped[str | None] = mapped_column(ForeignKey("restaurants.id"), nullable=True)
+    dish_id: Mapped[str | None] = mapped_column(ForeignKey("dishes.id"), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    __table_args__ = (UniqueConstraint("user_id", "restaurant_id", name="uq_fav_user_restaurant"),
+                      UniqueConstraint("user_id", "dish_id", name="uq_fav_user_dish"),
+                      CheckConstraint("(restaurant_id IS NOT NULL) <> (dish_id IS NOT NULL)", name="ck_fav_exactly_one"))

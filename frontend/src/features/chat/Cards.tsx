@@ -1,6 +1,7 @@
 import { Clock, Flame, Star, ShieldCheck } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card, Badge } from "@/components/ui/card";
+import { FavoriteButton } from "@/components/FavoriteButton";
 import { inr } from "@/lib/utils";
 import type { Preview, Restaurant, ToolEvent } from "@/types";
 
@@ -14,13 +15,13 @@ export function RestaurantCards({ events, onAsk }: { events: ToolEvent[]; onAsk:
         <Card key={r.id} className="animate-fadeUp p-3">
           <div className="flex items-start justify-between">
             <div><div className="font-semibold">{r.name}</div><div className="text-xs text-slate-500">{r.cuisine}</div></div>
-            <Badge className="bg-emerald-50 text-emerald-700"><Star className="mr-1 h-3 w-3" />{r.rating}</Badge>
+            <div className="flex items-center gap-1"><Badge className="bg-emerald-50 text-emerald-700"><Star className="mr-1 h-3 w-3" />{r.rating}</Badge><FavoriteButton kind="restaurant" id={r.id} /></div>
           </div>
           <div className="mt-1 flex items-center gap-1 text-xs text-slate-500"><Clock className="h-3 w-3" />{r.eta_min} min · {r.distance_km} km</div>
           <ul className="mt-2 space-y-1">
             {r.top.map((d) => (
               <li key={d.id} className="flex items-center justify-between text-sm">
-                <span className="truncate">{d.name} <span className="inline-flex items-center text-xs text-orange-500"><Flame className="h-3 w-3" />{d.spice}</span></span>
+                <span className="flex min-w-0 items-center truncate"><FavoriteButton kind="dish" id={d.id} className="mr-0.5 p-0.5" /><span className="truncate">{d.name}</span> <span className="inline-flex items-center text-xs text-orange-500"><Flame className="h-3 w-3" />{d.spice}</span></span>
                 <button className="ml-2 shrink-0 rounded-lg bg-brand-50 px-2 py-0.5 text-xs font-semibold text-brand-700 hover:bg-brand-100" onClick={() => onAsk(`Add 1 ${d.name} (${d.id}) from ${r.name} to my cart`)}>{inr(d.price)} +</button>
               </li>
             ))}

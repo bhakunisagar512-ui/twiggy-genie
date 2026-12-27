@@ -81,6 +81,15 @@ def _touch(db: Session, user: User, cart: Cart) -> None:
                                           Confirmation.superseded_at.is_(None)).values(superseded_at=utcnow()))
 
 
+def _alt_hint(db: Session, user: User, dish: Dish, qty: int, budget_total: int | None, base: int = 0, same_r: bool = False) -> str:
+    """Never let a hint failure mask the real, safety-relevant error."""
+    try:
+        from . import alternatives
+        return alternatives.hint(alternatives.alternatives_for(db, user, dish, qty, budget_total, base, same_r))
+    except Exception:
+        return ""
+
+
 def add_item(db: Session, user: User, dish_id: str, quantity: int = 1, set_quantity: bool = False,
              budget: int | None = None, replace_cart: bool = False) -> dict:
     dish = db.get(Dish, dish_id)
@@ -104,7 +113,8 @@ def add_item(db: Session, user: User, dish_id: str, quantity: int = 1, set_quant
         raise DomainError(v.code, v.reason)
     r = db.get(Restaurant, dish.restaurant_id)
     if not r.is_open:
-        raise DomainError("RESTAURANT_CLOSED", f"{r.name} is closed and cannot take orders")
+        raise DomainError("RESTAURANT_CLOSED", f"{r.name} is closed and cannot take orders."
+                          + _alt_hint(db, user, dish, max(quantity, 1), effective_budget(user, cart) if budget is None else budget))
     if cart.restaurant_id and cart.restaurant_id != dish.restaurant_id:
         if not replace_cart:
             raise DomainError("CART_RESTAURANT_MISMATCH",
@@ -123,8 +133,10 @@ def add_item(db: Session, user: User, dish_id: str, quantity: int = 1, set_quant
         prospective += new_qty * dish.price
     total = prospective + delivery_fee(prospective)
     if eff_budget is not None and total > eff_budget:
+        base = sum(i.quantity * i.dish.price for i in cart.items if i.dish_id != dish_id) if cart.restaurant_id == dish.restaurant_id else 0
         raise DomainError("BUDGET_EXCEEDED",
-                          f"Cart total would be ₹{total}, over the budget ₹{eff_budget}. Ask the user whether to raise the budget (pass budget=<amount>) or choose cheaper items")
+                          f"Cart total would be ₹{total}, over the budget ₹{eff_budget}. Ask the user whether to raise the budget (pass budget=<amount>) or choose cheaper items."
+                          + _alt_hint(db, user, dish, new_qty, eff_budget, base, same_r=base > 0))
     if budget is not None:
         cart.budget_override = budget
     cart.restaurant_id = dish.restaurant_id

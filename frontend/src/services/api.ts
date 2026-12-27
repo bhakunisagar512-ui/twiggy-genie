@@ -1,4 +1,4 @@
-import type { Cart, Order, User } from "@/types";
+import type { Cart, FavoritesData, NotificationsData, Order, Recommendation, User, VoiceConfig } from "@/types";
 
 const BASE = (import.meta.env.VITE_API_URL as string | undefined) ?? "";
 let token: string | null = localStorage.getItem("twiggy_token");
@@ -34,6 +34,25 @@ export const api = {
   cancelOrder: (id: string) => req<Order>(`/api/orders/${id}/cancel`, { method: "POST" }),
   conversations: () => req<{ id: string; title: string }[]>("/api/conversations"),
   conversation: (id: string) => req<{ id: string; messages: { role: "user" | "assistant"; text: string; trace: any[] | null }[] }>(`/api/conversations/${id}`),
+  notifications: () => req<NotificationsData>("/api/notifications"),
+  markRead: (b: { ids?: number[]; order_id?: string } = {}) => req<{ unread_count: number }>("/api/notifications/read", { method: "POST", body: JSON.stringify(b) }),
+  favorites: () => req<FavoritesData>("/api/favorites"),
+  setFavorite: (kind: "restaurant" | "dish", id: string, on: boolean) =>
+    req<{ favorite: boolean }>(`/api/favorites/${kind === "dish" ? "dishes" : "restaurants"}/${id}`, { method: on ? "PUT" : "DELETE" }),
+  recommendations: () => req<Recommendation>("/api/recommendations"),
+  voiceConfig: () => req<VoiceConfig>("/api/voice/config"),
+  /** One recorded utterance -> transcript. Audio goes to OUR backend; the Deepgram key never reaches the browser. */
+  transcribe: async (blob: Blob): Promise<{ transcript: string }> => {
+    const r = await fetch(BASE + "/api/voice/transcribe", { method: "POST", headers: { Authorization: `Bearer ${token}`, "Content-Type": blob.type || "audio/webm" }, body: blob });
+    const body = await r.json().catch(() => ({}));
+    if (!r.ok) throw new ApiError(body?.error?.code ?? "VOICE", body?.error?.message ?? "Voice request failed", r.status);
+    return body;
+  },
+  speak: async (text: string, language: string): Promise<Blob> => {
+    const r = await fetch(BASE + "/api/voice/speak", { method: "POST", headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" }, body: JSON.stringify({ text, language }) });
+    if (!r.ok) { const b = await r.json().catch(() => ({})); throw new ApiError(b?.error?.code ?? "VOICE", b?.error?.message ?? "Speech failed", r.status); }
+    return r.blob();
+  },
   deleteConversation: (id: string) => req<void>(`/api/conversations/${id}`, { method: "DELETE" }),
 };
 

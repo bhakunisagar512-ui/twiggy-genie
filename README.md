@@ -10,7 +10,13 @@ AI food ordering through **any MCP-compatible assistant** (Claude Desktop, ChatG
 * Server-side single-use confirmation IDs bound to user + cart hash with expiry; >₹2000 needs a second confirmation.
 * Prompt-injection hardening (dataset has 8 poisoned restaurant descriptions), fail-safe allergen handling.
 * React UI: landing, auth, profile, streaming chat with live MCP tool trace, restaurant cards, confirmation card, live cart, order history & tracking.
-* Evaluation harness over the 40 supplied intents with deterministic checks, token/cost/latency tracking; 38 pytest tests.
+* **Voice conversation** (Deepgram, backend-mediated): mic start/stop, spoken replies, mute, listening/speaking indicators, talk-over-to-interrupt, same conversation + ordering flow as text.
+* **Repeat-order suggestions** from real order history ("Would you like to order your usual?"), cancelled orders excluded, only offered if orderable *now* (open, safe for current diet/allergens, within budget). Reordering goes through the normal cart → preview → explicit-confirmation flow.
+* **Smart alternatives**: closed-restaurant and over-budget errors list open, safe, affordable alternatives with a one-line reason each.
+* **English / Hindi** (+ Auto): preference saved per user, applies to chat and voice (STT language follows it; Hindi/Hinglish "yes" is accepted by the confirmation gate).
+* **Favorites** (restaurants and dishes), per-user, with a dedicated page.
+* **Order notifications & tracking**: "Order notifications (N unread)" tag with the latest update, orders list grouped by status, per-order timeline Placed → Accepted → Preparing → Out for delivery → Delivered (cancelled orders shown separately), read/unread state. Notifications are created only by real status changes (polling, no paid services).
+* Evaluation harness over the 40 supplied intents with deterministic checks, token/cost/latency tracking; 114 backend and 37 frontend tests.
 
 See [ARCHITECTURE.md](ARCHITECTURE.md) for design, data flow and why confirmation is enforced in code.
 
@@ -73,13 +79,22 @@ Errors come back as MCP tool errors with a stable code prefix, e.g. `[ALLERGEN_B
 
 ## REST API
 Interactive docs at `/docs`. Main routes: `POST /api/auth/{register,login}`, `GET/PATCH /api/me`, `GET/POST /api/addresses`, `GET /api/restaurants`, `GET /api/restaurants/{id}/menu`, `GET /api/dishes/{id}`, `GET /api/cart`, `POST /api/cart/items`, `DELETE /api/cart/items/{dish}`, `POST /api/orders/preview`, `POST /api/orders`, `GET /api/orders[/{id}]`, `POST /api/orders/{id}/cancel`, `POST /api/chat/stream` (SSE: `conversation|text|tool_start|tool_end|error|done`), `GET/DELETE /api/conversations`, `POST /api/eval/token`.
+New: `GET /api/notifications`, `POST /api/notifications/read` (`{ids?|order_id?}`, none = all), `GET /api/favorites`, `PUT|DELETE /api/favorites/{restaurants|dishes}/{id}`, `GET /api/recommendations`, `GET /api/alternatives?dish_id=&quantity=&budget=`, `GET /api/voice/config`, `POST /api/voice/transcribe` (raw audio body), `POST /api/voice/speak` (`{text, language?}` → `audio/mpeg`), and `PATCH /api/me` now accepts `language` (`en|hi|auto`). The 8 MCP tools and their schemas are unchanged.
+
+## Voice, language, favorites, notifications
+**Deepgram (voice).** Set `DEEPGRAM_API_KEY` on the backend only. The browser never receives it: it records one utterance (MediaRecorder, voice-activity detection) and POSTs it to `/api/voice/transcribe`; the backend calls Deepgram's pre-recorded `/v1/listen` (`nova-3`) and returns the transcript, which is then sent through the *same* chat pipeline as typed text (so spoken "yes" still needs a preview shown in an earlier turn). English replies are synthesised by `/api/voice/speak` → Deepgram `/v1/speak` (`aura-2-thalia-en`, ≤2000 chars, markdown/₹ cleaned for speech). Per-user rate limit (`VOICE_RATE_PER_MINUTE`). Without a key `/api/voice/config` reports `stt:false` and the UI says voice isn't set up; typing keeps working. The mic stays open while Genie talks, so speaking over it stops playback and captures your interruption.
+**Hindi.** Deepgram has **no Hindi TTS voice** (verified against its docs and live), so Hindi replies are spoken with the browser's own `speechSynthesis` (`hi-IN`; if the device has no Hindi voice the reply stays text-only and the UI says so). Hindi STT uses Deepgram `language=hi`; "Auto" uses `language=multi` (Hindi/English code-switching). Language setting: `PATCH /api/me {"language":"en|hi|auto"}`; `auto` detects Devanagari/Hinglish per message. A language-only change does *not* invalidate a pending order preview; any diet/allergen/budget/city/name change still does.
+**Repeat orders.** `services/recommendations.py` counts non-cancelled orders per restaurant/dish, picks the most-ordered restaurant's last basket (falls back to the next restaurant if the first is closed/unsafe/over budget), re-prices it at current prices, drops items that are no longer safe, and injects one compact line into the agent's context. The agent re-adds the items with `add_to_cart` and calls `preview_order`; it cannot place the order without the usual gates.
+**Alternatives.** `services/alternatives.py` scores open, safe, in-budget dishes in the user's city (name-token overlap, same cuisine, same veg type, price proximity, rating) and gives a reason such as "similar dish, same North Indian cuisine, ₹40 cheaper, rated 4.5".
+**Notifications.** Rows are written in `orders.place/advance/cancel` — exactly where status changes — unique per `(order, status)`, never back-filled. `GET /api/notifications` also advances the caller's active orders, so polling works even with `SIM_ENABLED=false`.
 
 ## ETA & pricing (configurable)
 `ETA = prep_minutes + ceil(haversine_km / COURIER_SPEED_KMPH × 60 + HANDOFF_MINUTES)` (30 km/h, 3 min). Delivery location = default address (city centre for eval users). Delivery fee ₹25, free from ₹500 subtotal (`DELIVERY_FEE`, `FREE_DELIVERY_ABOVE`). "Budget" is compared with the **total including delivery**.
 
 ## Tests
 ```bash
-cd backend && python -m pytest -q        # 38 tests, real server + real DB (temp SQLite, migrations applied)
+cd backend && python -m pytest -q        # real server + real DB (temp SQLite); Deepgram is mocked (httpx.MockTransport)
+cd frontend && npm test                  # Vitest (use a shell whose cwd has the real drive-letter case on Windows)
 ```
 Covers auth (token/invalid/expired/isolation), restaurants/menus/ETA/closed restaurants/cart math/lifecycle, all 8 MCP tools over real Streamable HTTP incl. schemas & 401s, allergen (all 7)/diet/budget/expiry/invalid id/replay/concurrent replay/cart-change/closing restaurant/prompt-injection, and the agent loop (scripted model: basic order, multi-turn edit, ambiguous, confirmation gating, tool failure, unreachable MCP, iteration cap, conversation isolation, and `confirmation_id` surviving history compression).
 
@@ -112,6 +127,11 @@ Raw data: [`evaluations/results.json`](evaluations/results.json), table: [`evalu
 Honest caveats: single run per intent (LLM non-determinism), 15 distinct requests repeated across profiles/cities, SQLite not Postgres, and the 4 "infeasible" classifications depend on counting the ₹25 delivery fee toward the stated budget.
 
 ## Deployment
+**Order matters when upgrading an existing deployment (new migration `0002`):**
+1. **Neon first** — apply the additive migration from your machine (it adds `users.language` with default `'en'` and creates `notifications` and `favorites`; no drops, no data changes, safe while the old backend is still running): `cd backend && DATABASE_URL='<neon url>' python -m alembic upgrade head` (verify with `alembic current` → `0002`). Do **not** deploy the new backend before this step: it queries `users.language`.
+2. **Render** — add `DEEPGRAM_API_KEY` (and optionally `DEEPGRAM_TTS_MODEL`, `VOICE_RATE_PER_MINUTE`) under Environment, then deploy the new commit. Nothing else changes (the existing `MCP_SERVER_URL`, `JWT_SECRET_KEY`, … stay as they are).
+3. **Vercel** — redeploy the frontend (no new env vars). Microphone access requires HTTPS, which Vercel provides.
+First-time setup:
 1. **Neon**: create a project, copy the connection string → `DATABASE_URL` (the app rewrites `postgres(ql)://` to the psycopg3 driver).
 2. **Render**: New → Blueprint from this repo (`render.yaml`). Set `DATABASE_URL`, `ANTHROPIC_API_KEY`, `MCP_SERVER_URL=https://<service>.onrender.com/mcp`, `FRONTEND_URL=<vercel url>`. `preDeployCommand` runs migrations + seeding.
 3. **Vercel**: import `frontend/`, set `VITE_API_URL=https://<service>.onrender.com`, deploy.
@@ -125,5 +145,6 @@ Not deployed in this repository snapshot — no Render/Vercel/Neon credentials w
 * Search is substring-based; restaurant names in the dataset don't always match their cuisine.
 * The Genie action gate only trusts a strict set of affirmatives ("yes", "confirm", "go ahead", "place the order"); "ok"/"sure" are deliberately not accepted.
 * Delivery-time constraints can be unsatisfiable (distances are 4–15 km from the city centre); the agent then reports the closest options.
+* Voice limits: Hindi speech output depends on a Hindi voice being installed in the user's browser/OS (Deepgram has none); echo from loudspeakers can trigger a false "interrupt" without headphones on devices with weak echo cancellation; the voice flow is utterance-based (not a continuous WebSocket stream), so there is a short pause after you stop talking; the Render free instance's cold start can delay the first request; the mic flow was verified with mocked media APIs and a live Deepgram API check, but not in a real browser with a real microphone in this environment.
 * The UI was built and type-checked/bundled (`npm run build`) but not exercised in a real browser session in this environment.
 * Eval cost figures are estimates from configurable prices; LLM behaviour is non-deterministic so results vary between runs.

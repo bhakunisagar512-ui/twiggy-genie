@@ -17,6 +17,13 @@ class Settings(BaseSettings):
     frontend_url: str = "http://localhost:5173"
     environment: str = "development"
 
+    deepgram_api_key: str = ""            # server-side only; never sent to the browser
+    deepgram_stt_model: str = "nova-3"
+    deepgram_tts_model: str = "aura-2-thalia-en"
+    deepgram_base_url: str = "https://api.deepgram.com"
+    voice_max_audio_bytes: int = 5_000_000
+    voice_rate_per_minute: int = 30
+
     bcrypt_rounds: int = 12
     enable_eval_token: bool = True
     confirmation_ttl_seconds: int = 300

@@ -5,7 +5,7 @@ import type { ChatMessage, Preview, ToolEvent } from "@/types";
 const CART_TOOLS = new Set(["add_to_cart", "preview_order", "place_order", "view_cart"]);
 const uid = () => Math.random().toString(36).slice(2);
 
-export function useChat(onCartChange: () => void, onOrderChange: () => void, onConversations: () => void) {
+export function useChat(onCartChange: () => void, onOrderChange: () => void, onConversations: () => void, onReply?: (text: string, language: string) => void) {
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [conversationId, setConversationId] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -29,11 +29,11 @@ export function useChat(onCartChange: () => void, onOrderChange: () => void, onC
           if (CART_TOOLS.has(d.tool)) onCartChange();
           if (d.tool === "place_order" || d.tool === "cancel_order") onOrderChange();
         } else if (ev === "error") setError(d.message);
-        else if (ev === "done") { onConversations(); onCartChange(); }
+        else if (ev === "done") { onConversations(); onCartChange(); if (d.text) onReply?.(d.text, d.language ?? "en"); }
       });
     } catch (e: any) { setError(e.message ?? "Something went wrong"); }
     finally { patchLast((m) => ({ ...m, streaming: false })); setBusy(false); }
-  }, [busy, onCartChange, onOrderChange, onConversations]);
+  }, [busy, onCartChange, onOrderChange, onConversations, onReply]);
 
   const load = useCallback(async (id: string) => {
     const c = await api.conversation(id);

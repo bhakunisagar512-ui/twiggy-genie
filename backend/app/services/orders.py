@@ -6,6 +6,7 @@ from ..core.config import get_settings
 from ..core.errors import DomainError
 from ..models import Cart, Confirmation, Order, OrderItem, User, utcnow
 from . import cart as cart_svc
+from . import notifications
 from .catalog import default_address
 
 FLOW = ["PLACED", "ACCEPTED", "PREPARING", "OUT_FOR_DELIVERY", "DELIVERED"]
@@ -67,6 +68,7 @@ def place(db: Session, user: User, confirmation_id: str, acknowledge_high_value:
     for it in summary["items"]:
         order.items.append(OrderItem(dish_id=it["dish_id"], name=it["name"], unit_price=it["unit_price"], quantity=it["quantity"]))
     db.add(order)
+    notifications.record(db, order, "PLACED", now)
     cart.items.clear()
     cart.restaurant_id = None
     cart.budget_override = None
@@ -97,6 +99,7 @@ def advance(db: Session, order: Order, now=None) -> bool:
         order.status = nxt
         order.status_changed_at = order.status_changed_at + timedelta(seconds=step)
         order.history = [*order.history, {"status": nxt, "at": order.status_changed_at.isoformat() + "Z"}]
+        notifications.record(db, order, nxt, order.status_changed_at)
         changed = True
     return changed
 
@@ -131,6 +134,7 @@ def cancel(db: Session, user: User, order_id: str) -> dict:
     o.status = "CANCELLED"
     o.status_changed_at = utcnow()
     o.history = [*o.history, {"status": "CANCELLED", "at": o.status_changed_at.isoformat() + "Z"}]
+    notifications.record(db, o, "CANCELLED", o.status_changed_at)
     db.commit()
     return order_view(o)
 

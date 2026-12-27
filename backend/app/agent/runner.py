@@ -9,6 +9,7 @@ from ..core.db import SessionLocal
 from ..core.logging import USER_MESSAGES, log_agent_failure
 from ..core.mcp_url import validate_mcp_url
 from ..models import Conversation, Message, User
+from ..services import favorites, language, recommendations
 from .loop import run_turn
 from .mcp_client import get_tools, mcp_session
 from .prompts import SYSTEM, user_context
@@ -54,6 +55,17 @@ def _load(conv_id: str | None, user_id: str):
         return user, conv, rows
 
 
+def _context_extra(user_id: str) -> str:
+    """Compact, DB-derived hints (usual order, favorites). Best-effort: must never break a chat turn."""
+    try:
+        with SessionLocal() as db:
+            u = db.get(User, user_id)
+            return " ".join(x for x in (recommendations.compact_for_agent(db, u), favorites.compact_for_agent(db, u)) if x)
+    except Exception:
+        log.warning("context extras unavailable", exc_info=False)
+        return ""
+
+
 def _save(conv_id: str, turn: int, user_text: str, result: dict, state: dict, first: bool):
     with SessionLocal() as db:
         conv = db.get(Conversation, conv_id)
@@ -85,8 +97,10 @@ async def stream_chat(user_id: str, token: str, text: str, conversation_id: str 
             state = dict(conv.state or {})
             history = build_messages(rows, turn, s.agent_history_full_turns)
             history.append({"role": "user", "content": text})
+            lang = language.resolve(user.language, text)
+            extra = await asyncio.to_thread(_context_extra, user_id)
             system = [{"type": "text", "text": SYSTEM, "cache_control": {"type": "ephemeral"}},
-                      {"type": "text", "text": user_context(user, next(reversed(state.get("previews", {})), None))}]
+                      {"type": "text", "text": user_context(user, next(reversed(state.get("previews", {})), None), lang, extra)}]
             try:
                 url = validate_mcp_url(mcp_url or s.mcp_server_url)  # never send the user's token to an unexpected host
                 async with mcp_session(url, token) as session:
@@ -100,7 +114,7 @@ async def stream_chat(user_id: str, token: str, text: str, conversation_id: str 
                 result = {"rows": [{"role": "assistant", "content": [{"type": "text", "text": msg}]}], "text": msg,
                           "trace": [], "usage": {}, "tool_calls": [], "truncated": False}
             await asyncio.to_thread(_save, conv.id, turn, text, result, state, not rows)
-            await emit("done", {"conversation_id": conv.id, "usage": result["usage"], "text": result["text"]})
+            await emit("done", {"conversation_id": conv.id, "usage": result["usage"], "text": result["text"], "language": lang})
         except Exception as e:  # last-resort
             log_agent_failure(log, e, user_id=user_id, stage="stream_chat")
             await emit("error", {"message": USER_MESSAGES["other"]})

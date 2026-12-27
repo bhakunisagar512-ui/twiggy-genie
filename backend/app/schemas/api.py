@@ -22,6 +22,7 @@ class ProfileIn(BaseModel):
     allergens: list[str] | None = None
     city: str | None = None
     default_budget: int | None = Field(None, ge=1)
+    language: str | None = None   # en | hi | auto
 
 
 class AddressIn(BaseModel):
@@ -53,3 +54,13 @@ class PlaceIn(BaseModel):
 class ChatIn(BaseModel):
     message: str = Field(min_length=1, max_length=2000)
     conversation_id: str | None = None
+
+
+class SpeakIn(BaseModel):
+    text: str = Field(min_length=1, max_length=6000)
+    language: str | None = None   # en | hi; default: the user's preference
+
+
+class NotifReadIn(BaseModel):
+    ids: list[int] | None = None
+    order_id: str | None = None

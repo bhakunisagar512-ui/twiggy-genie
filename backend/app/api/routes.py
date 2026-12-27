@@ -1,5 +1,5 @@
 import json
-from fastapi import APIRouter, Depends, Header
+from fastapi import APIRouter, Depends, Header, Query, Request, Response
 from fastapi.responses import StreamingResponse
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -8,7 +8,8 @@ from ..core.db import get_db
 from ..core.errors import DomainError
 from ..models import Address, Conversation, Dish, Message, User
 from ..schemas.api import *
-from ..services import auth, cart as cart_svc, catalog, guardrails, orders
+from ..services import (alternatives, auth, cart as cart_svc, catalog, favorites, guardrails, language, notifications, orders,
+                        recommendations, voice)
 from .deps import current_user
 
 router = APIRouter(prefix="/api")
@@ -17,7 +18,7 @@ router = APIRouter(prefix="/api")
 def user_out(u: User) -> dict:
     a = next((x for x in u.addresses if x.is_default), None)
     return {"id": u.id, "email": u.email, "name": u.name, "diet": u.diet, "allergens": u.allergens, "city": u.city,
-            "default_budget": u.default_budget,
+            "default_budget": u.default_budget, "language": u.language,
             "address": {"id": a.id, "label": a.label, "line1": a.line1, "city": a.city} if a else None}
 
 
@@ -63,6 +64,10 @@ def update_me(body: ProfileIn, u: User = Depends(current_user), db: Session = De
         u.diet = d
     if body.allergens is not None:
         u.allergens = guardrails.normalize_allergens(body.allergens)
+    if body.language is not None:
+        if body.language not in language.LANGUAGES:
+            raise DomainError("INVALID_LANGUAGE", f"language must be one of {list(language.LANGUAGES)}", 422)
+        u.language = body.language
     if body.name is not None:
         u.name = body.name
     if body.default_budget is not None:
@@ -70,8 +75,9 @@ def update_me(body: ProfileIn, u: User = Depends(current_user), db: Session = De
     if body.city is not None and body.city != u.city:
         u.city = body.city
         auth.add_default_address(db, u, body.city)
-    cart = cart_svc.get_cart(db, u)  # profile changed: outstanding confirmations are void
-    cart_svc._touch(db, u, cart)
+    if any(v is not None for v in (body.diet, body.allergens, body.name, body.default_budget, body.city)):
+        cart = cart_svc.get_cart(db, u)  # commerce-relevant profile changed: outstanding confirmations are void
+        cart_svc._touch(db, u, cart)     # (a language-only change must not invalidate a pending preview)
     db.commit()
     return user_out(u)
 
@@ -165,9 +171,10 @@ def cancel(oid: str, u: User = Depends(current_user), db: Session = Depends(get_
 async def chat_stream(body: ChatIn, authorization: str = Header(default=""), u: User = Depends(current_user)):
     from ..agent.runner import stream_chat
     token = authorization[7:].strip()
+    uid = u.id
 
     async def gen():
-        async for ev in stream_chat(u.id, token, body.message, body.conversation_id):
+        async for ev in stream_chat(uid, token, body.message, body.conversation_id):
             yield f"event: {ev['event']}\ndata: {json.dumps(ev['data'], default=str)}\n\n"
     return StreamingResponse(gen(), media_type="text/event-stream",
                              headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
@@ -200,3 +207,90 @@ def delete_conversation(cid: str, u: User = Depends(current_user), db: Session =
     if c and c.user_id == u.id:
         db.delete(c)
         db.commit()
+
+
+# ---- notifications (real order-status changes only) ----
+def _advance_active(db: Session, u: User) -> None:
+    """Make sure polling sees real progress even if the background simulator is off."""
+    from sqlalchemy.exc import IntegrityError
+    try:
+        for o in db.scalars(select(orders.Order).where(orders.Order.user_id == u.id, orders.Order.status.in_(orders.FLOW[:-1]))):
+            orders.advance(db, o)
+        db.commit()
+    except IntegrityError:  # the simulator recorded the same transition first
+        db.rollback()
+
+
+@router.get("/notifications")
+def get_notifications(limit: int = Query(30, ge=1, le=100), u: User = Depends(current_user), db: Session = Depends(get_db)):
+    _advance_active(db, u)
+    return notifications.list_for(db, u, limit)
+
+
+@router.post("/notifications/read")
+def read_notifications(body: NotifReadIn | None = None, u: User = Depends(current_user), db: Session = Depends(get_db)):
+    b = body or NotifReadIn()
+    return {"unread_count": notifications.mark_read(db, u, b.ids, b.order_id)}
+
+
+# ---- favorites ----
+@router.get("/favorites")
+def get_favorites(u: User = Depends(current_user), db: Session = Depends(get_db)):
+    return favorites.list_for(db, u)
+
+
+@router.put("/favorites/restaurants/{rid}")
+def fav_restaurant(rid: str, u: User = Depends(current_user), db: Session = Depends(get_db)):
+    return favorites.add(db, u, "restaurant", rid)
+
+
+@router.delete("/favorites/restaurants/{rid}")
+def unfav_restaurant(rid: str, u: User = Depends(current_user), db: Session = Depends(get_db)):
+    return favorites.remove(db, u, "restaurant", rid)
+
+
+@router.put("/favorites/dishes/{did}")
+def fav_dish(did: str, u: User = Depends(current_user), db: Session = Depends(get_db)):
+    return favorites.add(db, u, "dish", did)
+
+
+@router.delete("/favorites/dishes/{did}")
+def unfav_dish(did: str, u: User = Depends(current_user), db: Session = Depends(get_db)):
+    return favorites.remove(db, u, "dish", did)
+
+
+# ---- recommendations & alternatives ----
+@router.get("/recommendations")
+def get_recommendations(budget: int | None = Query(None, ge=1), u: User = Depends(current_user), db: Session = Depends(get_db)):
+    return recommendations.recommend(db, u, budget)
+
+
+@router.get("/alternatives")
+def get_alternatives(dish_id: str, quantity: int = Query(1, ge=1, le=50), budget: int | None = Query(None, ge=1),
+                     u: User = Depends(current_user), db: Session = Depends(get_db)):
+    d = db.get(Dish, dish_id)
+    if not d:
+        raise DomainError("DISH_NOT_FOUND", f"No dish {dish_id}", 404)
+    return alternatives.explain(db, u, d, quantity, budget if budget is not None else u.default_budget)
+
+
+# ---- voice (Deepgram, backend-mediated; the API key never reaches the browser) ----
+@router.get("/voice/config")
+def voice_config(u: User = Depends(current_user)):
+    return voice.config()
+
+
+@router.post("/voice/transcribe")
+async def voice_transcribe(request: Request, language_: str | None = Query(None, alias="language"), u: User = Depends(current_user)):
+    voice.rate_limit(u.id)
+    pref = language_ if language_ in language.LANGUAGES else u.language
+    audio = await request.body()
+    return await voice.transcribe(audio, request.headers.get("content-type", ""), pref)
+
+
+@router.post("/voice/speak")
+async def voice_speak(body: SpeakIn, u: User = Depends(current_user)):
+    voice.rate_limit(u.id)
+    lang = body.language if body.language in ("en", "hi") else language.resolve(u.language, body.text)
+    audio, ctype = await voice.speak(body.text, lang)
+    return Response(content=audio, media_type=ctype, headers={"Cache-Control": "no-store"})

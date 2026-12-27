@@ -4,7 +4,9 @@ import { Input } from "@/components/ui/input";
 import { Card } from "@/components/ui/card";
 import { api } from "@/services/api";
 import { cn } from "@/lib/utils";
-import type { Diet, User } from "@/types";
+import { LanguageSwitch } from "@/components/LanguageSwitch";
+import { useT } from "@/contexts/AppContext";
+import type { Diet, Language, User } from "@/types";
 
 const DIETS: { v: Diet; l: string }[] = [{ v: "veg", l: "Vegetarian" }, { v: "nonveg", l: "Non-veg" }, { v: "jain", l: "Jain" }, { v: "eggetarian", l: "Eggetarian" }];
 const ALLERGENS = ["peanut", "tree_nut", "dairy", "gluten", "soy", "egg", "shellfish"];
@@ -17,9 +19,11 @@ export function ProfilePage({ user, onSaved }: { user: User; onSaved: (u: User) 
   const [city, setCity] = useState(user.city);
   const [name, setName] = useState(user.name);
   const [msg, setMsg] = useState("");
+  const [language, setLanguage] = useState<Language>(user.language ?? "en");
+  const t = useT();
   const toggle = (a: string) => setAllergens((x) => (x.includes(a) ? x.filter((y) => y !== a) : [...x, a]));
   const save = async () => {
-    try { onSaved(await api.updateMe({ name, diet, allergens, city, default_budget: budget ? Number(budget) : null })); setMsg("Saved ✓"); }
+    try { onSaved(await api.updateMe({ name, diet, allergens, city, default_budget: budget ? Number(budget) : null, language })); setMsg("Saved ✓"); }
     catch (e: any) { setMsg(e.message); }
   };
   return (
@@ -35,6 +39,8 @@ export function ProfilePage({ user, onSaved }: { user: User; onSaved: (u: User) 
           <label className="block text-sm font-medium">Delivery city<select value={city} onChange={(e) => setCity(e.target.value)} className="mt-1 h-10 w-full rounded-xl border border-slate-200 px-3 text-sm">{CITIES.map((c) => <option key={c}>{c}</option>)}</select></label>
           <label className="block text-sm font-medium">Default budget (₹)<Input className="mt-1" type="number" min={1} value={budget} onChange={(e) => setBudget(e.target.value)} placeholder="none" /></label>
         </div>
+        <div><div className="mb-1 text-sm font-medium">{t("language")}</div><LanguageSwitch value={language} onChange={setLanguage} label={t("language")} />
+          <p className="mt-1 text-xs text-slate-500">English · हिन्दी · Auto (follows the language you type or speak)</p></div>
         <div className="text-xs text-slate-500">Address: {user.address ? `${user.address.line1}, ${user.address.city}` : "—"}</div>
         <div className="flex items-center gap-3"><Button onClick={save}>Save preferences</Button><span className="text-sm text-slate-500">{msg}</span></div>
       </Card>
