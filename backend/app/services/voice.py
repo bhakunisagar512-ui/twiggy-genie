@@ -74,10 +74,36 @@ def _log_failure(op: str, e: BaseException) -> None:
     chain = _chain(e)
     log.warning("deepgram %s failed: class=%s category=%s chain=%s", op, type(e).__name__, _category(chain),
                 " <- ".join(f"{type(x).__module__.split('.')[0]}.{type(x).__name__}" for x in chain))
+    if any(type(x).__name__ == "LocalProtocolError" for x in chain):   # request could not even be serialised: report key metadata
+        log.warning("deepgram %s key metadata (no key material): %s", op, key_diagnostics())
 
 
 def _client() -> httpx.AsyncClient:
     return httpx.AsyncClient(timeout=httpx.Timeout(20.0, connect=5.0), transport=_transport, follow_redirects=False)
+
+
+def key_diagnostics(key: str | None = None) -> dict:
+    """Metadata ONLY about the configured key (never the key or any part of it). `h11_accepts_header` is the
+    authoritative check: it asks the HTTP/1.1 library whether the exact Authorization value would be sent."""
+    import h11
+    k = get_settings().deepgram_api_key if key is None else key
+    core = k.strip()
+    try:
+        h11.Request(method="POST", target="/", headers=[("host", "x"), ("authorization", f"Token {k}")])
+        ok = True
+    except h11.LocalProtocolError:
+        ok = False
+    return {"present": bool(k), "length": len(k), "leading_whitespace": k[:1].isspace(), "trailing_whitespace": k[-1:].isspace(),
+            "cr_or_lf": "\r" in k or "\n" in k, "whitespace_only": bool(k) and not core,
+            "inner_whitespace": any(ch.isspace() for ch in core), "surrounding_quotes": len(core) >= 2 and core[0] in "\"'" and core[-1] == core[0],
+            "non_ascii": not k.isascii(), "h11_accepts_header": ok}
+
+
+def log_key_diagnostics() -> None:
+    """Startup: warn (metadata only) when a configured key could not be sent as an HTTP header."""
+    d = key_diagnostics()
+    if d["present"] and (not d["h11_accepts_header"] or d["surrounding_quotes"] or d["non_ascii"] or d["inner_whitespace"] or d["cr_or_lf"]):
+        log.warning("DEEPGRAM_API_KEY looks malformed (metadata only): %s", d)
 
 
 def _headers() -> dict:

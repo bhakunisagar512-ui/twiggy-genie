@@ -32,6 +32,8 @@ async def lifespan(app: FastAPI):
         log.error("MCP_SERVER_URL rejected, Genie chat disabled: %s", e)
     if s.environment == "production" and not s.anthropic_api_key:
         log.warning("ANTHROPIC_API_KEY not set: Genie chat disabled, MCP/REST still work")
+    from .services import voice as _voice
+    _voice.log_key_diagnostics()
     sim = asyncio.create_task(run_simulator()) if s.sim_enabled else None
     async with mcp.session_manager.run():
         yield

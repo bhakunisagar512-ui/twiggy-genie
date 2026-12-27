@@ -1,9 +1,12 @@
+import logging
 from functools import lru_cache
+from pydantic import ValidationError, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 class Settings(BaseSettings):
-    model_config = SettingsConfigDict(env_file=(".env", "../.env"), extra="ignore")
+    # hide_input_in_errors: a ValidationError must never echo a rejected value (it could be a secret)
+    model_config = SettingsConfigDict(env_file=(".env", "../.env"), extra="ignore", hide_input_in_errors=True)
 
     anthropic_api_key: str = ""
     anthropic_model: str = "claude-haiku-5-5"
@@ -42,6 +45,24 @@ class Settings(BaseSettings):
     price_cache_read_per_mtok: float = 0.1
     price_cache_write_per_mtok: float = 1.25
 
+    @field_validator("deepgram_api_key", mode="before")
+    @classmethod
+    def _normalize_deepgram_key(cls, v):
+        """Pasted env values often carry a trailing space/newline, which makes the HTTP library refuse the Authorization
+        header. Trim surrounding whitespace only; never strip quotes; reject CR/LF inside the key (never repair silently).
+        An empty/whitespace-only value means 'voice not configured'. Messages never contain the value."""
+        if v is None:
+            return ""
+        if not isinstance(v, str):
+            raise ValueError("DEEPGRAM_API_KEY must be a string")
+        core = v.strip()
+        if "\r" in core or "\n" in core:
+            raise ValueError("DEEPGRAM_API_KEY contains a line break (CR/LF) inside the value; re-enter the key on a single line")
+        if len(core) != len(v):
+            logging.getLogger("twiggy.config").warning(
+                "DEEPGRAM_API_KEY had %d surrounding whitespace character(s); trimmed. Re-enter it without them.", len(v) - len(core))
+        return core
+
     def validate_startup(self) -> list[str]:
         problems = []
         if self.environment == "production":
@@ -52,6 +73,15 @@ class Settings(BaseSettings):
         return problems
 
 
+class ConfigError(RuntimeError):
+    """Invalid configuration. Carries field names and our own messages only, never the rejected value."""
+
+
 @lru_cache
 def get_settings() -> Settings:
-    return Settings()
+    try:
+        return Settings()
+    except ValidationError as e:
+        # ValidationError.errors() keeps the raw input (could be a secret), so don't let it travel: summarise and drop it.
+        problems = "; ".join(f"{'.'.join(str(x).upper() for x in err['loc'])}: {err['msg'].removeprefix('Value error, ')}" for err in e.errors())
+        raise ConfigError(f"Invalid configuration: {problems}") from None

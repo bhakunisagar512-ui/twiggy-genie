@@ -250,3 +250,188 @@ def test_provider_http_errors_and_success_do_not_log_failures(api, dg, caplog):
     dg["handler"] = lambda req: httpx.Response(401, json={"x": KEY})
     assert post_audio(api, tok).status_code == 502
     assert not [x for x in caplog.records if x.name == "twiggy.voice"]
+
+
+# ---- real HTTP stack (h11) regression: a MockTransport never serialises headers, so it cannot show this class of bug ----
+import http.server
+import threading
+
+
+@pytest.fixture()
+def local_deepgram(monkeypatch):
+    """A real HTTP server standing in for Deepgram, used with the real httpx/httpcore/h11 stack."""
+    seen = []
+
+    class H(http.server.BaseHTTPRequestHandler):
+        def do_POST(self):
+            self.rfile.read(int(self.headers.get("content-length", 0)))
+            seen.append(self.headers.get("authorization"))
+            if self.path.startswith("/v1/speak"):
+                body, ctype = b"ID3fake", "audio/mpeg"
+            else:
+                body, ctype = json.dumps({"results": {"channels": [{"alternatives": [{"transcript": "ok", "confidence": 1.0}]}]}}).encode(), "application/json"
+            self.send_response(200); self.send_header("content-type", ctype); self.send_header("content-length", str(len(body))); self.end_headers(); self.wfile.write(body)
+
+        def log_message(self, *a): pass
+    srv = http.server.HTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    monkeypatch.setattr(get_settings(), "deepgram_base_url", f"http://127.0.0.1:{srv.server_port}")
+    voice.set_transport(None)
+    voice._hits.clear()
+    yield seen
+    srv.shutdown()
+
+
+BAD_KEYS = {"trailing space": "dgkey123 ", "trailing newline": "dgkey123\n", "trailing CRLF": "dgkey123\r\n",
+            "embedded newline": "dgkey\n123", "whitespace only": "   "}
+
+
+@pytest.mark.parametrize("label", list(BAD_KEYS))
+def test_unnormalised_key_still_fails_safely_and_is_diagnosed_for_tts_and_stt(api, local_deepgram, monkeypatch, caplog, label):
+    """Safety net: settings now normalise the key, but if a malformed value ever reached the client (set directly here,
+    bypassing settings) h11 refuses it. This was the root cause of the production 502; it is reported safely."""
+    import logging
+    key = BAD_KEYS[label]
+    monkeypatch.setattr(get_settings(), "deepgram_api_key", key)
+    caplog.set_level(logging.WARNING, logger="twiggy.voice")
+    tok = api.token()
+    r = api.post(tok, "/api/voice/speak", {"text": "hello", "language": "en"})
+    assert r.status_code == 502 and r.json()["error"]["code"] == "VOICE_UNREACHABLE"
+    s = post_audio(api, tok)                                           # STT shares _headers(): same failure
+    assert s.status_code == 502 and s.json()["error"]["code"] == "VOICE_UNREACHABLE"
+    assert local_deepgram == []                                        # never reached the provider
+    text = "\n".join(x.getMessage() for x in caplog.records if x.name == "twiggy.voice")
+    assert "chain=httpx.LocalProtocolError <- httpcore.LocalProtocolError <- h11.LocalProtocolError" in text
+    assert "key metadata (no key material)" in text and "'h11_accepts_header': False" in text
+    assert "dgkey" not in text                                          # nothing derived from the key is logged
+
+
+@pytest.mark.parametrize("key,expected", [
+    ("dgkey123 ", {"present": True, "length": 9, "trailing_whitespace": True, "cr_or_lf": False, "h11_accepts_header": False}),
+    ("dgkey123\r\n", {"length": 10, "trailing_whitespace": True, "cr_or_lf": True, "h11_accepts_header": False}),
+    ("  ", {"whitespace_only": True, "h11_accepts_header": False}),
+    ("\"dgkey123\"", {"surrounding_quotes": True, "h11_accepts_header": True}),
+    (" dgkey123", {"leading_whitespace": True, "h11_accepts_header": True}),
+    ("dgkey123", {"present": True, "length": 8, "leading_whitespace": False, "trailing_whitespace": False, "cr_or_lf": False,
+                  "surrounding_quotes": False, "non_ascii": False, "h11_accepts_header": True}),
+    ("", {"present": False, "length": 0}),
+])
+def test_key_diagnostics_report_metadata_only(key, expected):
+    d = voice.key_diagnostics(key)
+    for k, v in expected.items():
+        assert d[k] == v, (k, d)
+    assert key.strip(" \r\n\"") == "" or key.strip(" \r\n\"") not in json.dumps(d)   # no key material in the output
+
+
+def test_startup_warning_has_metadata_but_never_the_key(monkeypatch, caplog):
+    import logging
+    caplog.set_level(logging.WARNING, logger="twiggy.voice")
+    monkeypatch.setattr(get_settings(), "deepgram_api_key", "SECRETVALUE\n")
+    voice.log_key_diagnostics()
+    msg = " ".join(x.getMessage() for x in caplog.records)
+    assert "looks malformed" in msg and "'cr_or_lf': True" in msg and "'length': 12" in msg and "SECRET" not in msg
+    caplog.clear()
+    monkeypatch.setattr(get_settings(), "deepgram_api_key", "SECRETVALUE")
+    voice.log_key_diagnostics()
+    monkeypatch.setattr(get_settings(), "deepgram_api_key", "")
+    voice.log_key_diagnostics()
+    assert not caplog.records                                          # healthy / absent key: silent
+
+
+def test_clean_key_works_through_real_http_stack_for_tts_and_stt(api, local_deepgram, monkeypatch):
+    monkeypatch.setattr(get_settings(), "deepgram_api_key", "dgkey123")
+    tok = api.token()
+    assert api.post(tok, "/api/voice/speak", {"text": "hello", "language": "en"}).status_code == 200
+    assert post_audio(api, tok).status_code == 200
+    assert local_deepgram == ["Token dgkey123", "Token dgkey123"]
+
+
+# ---- settings normalisation (the fix) ----
+from pydantic import ValidationError
+from app.core.config import Settings
+
+
+def load_key(raw, monkeypatch=None):
+    return Settings(_env_file=None, deepgram_api_key=raw).deepgram_api_key
+
+
+@pytest.mark.parametrize("raw,expected", [
+    ("dgkey123", "dgkey123"),                 # clean key unchanged
+    ("  dgkey123", "dgkey123"), ("dgkey123  ", "dgkey123"), ("  dgkey123  ", "dgkey123"),
+    ("dgkey123\n", "dgkey123"), ("dgkey123\r\n", "dgkey123"), ("\ndgkey123\n", "dgkey123"), ("\tdgkey123\t", "dgkey123"),
+    ("", ""), ("   ", ""), ("\n", ""), (" \r\n ", ""),     # empty / whitespace-only => voice unconfigured
+    ('"dgkey123"', '"dgkey123"'), ("'dgkey123'", "'dgkey123'"),   # quotes are NOT silently removed
+    ("dg key", "dg key"),                     # inner spaces are not repaired
+])
+def test_settings_normalise_key(raw, expected):
+    assert load_key(raw) == expected
+
+
+def test_settings_normalise_key_from_environment(monkeypatch):
+    monkeypatch.setenv("DEEPGRAM_API_KEY", "dgkey123\r\n")
+    assert Settings(_env_file=None).deepgram_api_key == "dgkey123"
+    monkeypatch.delenv("DEEPGRAM_API_KEY")
+    assert Settings(_env_file=None).deepgram_api_key == ""          # absent => unconfigured, no error
+
+
+@pytest.mark.parametrize("raw", ["dgkey\n123", "dgkey\r123", "dg\r\nkey", "abc\n\ndef"])
+def test_embedded_cr_lf_is_rejected_without_leaking_the_value(raw, monkeypatch):
+    with pytest.raises(ValidationError) as ei:                         # direct construction: str()/repr() hide the input
+        load_key(raw)
+    shown = str(ei.value) + repr(ei.value)
+    assert "line break" in shown and "DEEPGRAM_API_KEY" in shown and "dgkey" not in shown and "abc" not in shown and "def" not in shown
+    # the app's loader: a clean ConfigError, no raw input anywhere in the exception (message, args, cause, context)
+    from app.core.config import ConfigError
+    monkeypatch.setenv("DEEPGRAM_API_KEY", raw)
+    with pytest.raises(ConfigError) as ce:
+        get_settings.__wrapped__()
+    e = ce.value
+    blob = str(e) + repr(e) + repr(e.args)
+    assert "DEEPGRAM_API_KEY" in blob and "line break" in blob
+    assert all(part not in blob for part in ("dgkey", "abc", "def"))
+    assert e.__cause__ is None and e.__suppress_context__ is True
+
+
+def test_trim_warning_has_only_a_count(caplog):
+    import logging
+    caplog.set_level(logging.WARNING, logger="twiggy.config")
+    load_key("dgkey123\r\n")
+    load_key("dgkey123")                                            # clean key: no warning
+    recs = [x.getMessage() for x in caplog.records if x.name == "twiggy.config"]
+    assert recs == ["DEEPGRAM_API_KEY had 2 surrounding whitespace character(s); trimmed. Re-enter it without them."]
+
+
+@pytest.mark.parametrize("raw", ["dgkey123 ", "dgkey123\n", "dgkey123\r\n", "  dgkey123  ", "\ndgkey123\n"])
+def test_normalised_key_works_for_tts_and_stt_over_real_http(api, local_deepgram, monkeypatch, caplog, raw):
+    import logging
+    caplog.set_level(logging.DEBUG)
+    monkeypatch.setattr(get_settings(), "deepgram_api_key", load_key(raw))     # what get_settings() now yields
+    tok = api.token()
+    r = api.post(tok, "/api/voice/speak", {"text": "hello", "language": "en"})
+    assert r.status_code == 200 and r.content == b"ID3fake"
+    s = post_audio(api, tok)
+    assert s.status_code == 200 and s.json()["transcript"] == "ok"
+    assert local_deepgram == ["Token dgkey123", "Token dgkey123"]              # exactly the clean key reached the provider
+    assert "dgkey123" not in caplog.text and "dgkey123" not in r.text and "dgkey123" not in s.text
+
+
+def test_whitespace_only_key_disables_voice_gracefully(api, monkeypatch):
+    monkeypatch.setattr(get_settings(), "deepgram_api_key", load_key("  \n"))
+    tok = api.token()
+    assert api.get(tok, "/api/voice/config").json()["stt"] is False
+    assert api.post(tok, "/api/voice/speak", {"text": "hi", "language": "en"}).json()["error"]["code"] == "VOICE_NOT_CONFIGURED"
+    assert post_audio(api, tok).json()["error"]["code"] == "VOICE_NOT_CONFIGURED"
+    assert voice.key_diagnostics()["present"] is False
+
+
+def test_no_startup_warning_for_valid_or_absent_key_but_warning_for_quotes(monkeypatch, caplog):
+    import logging
+    caplog.set_level(logging.WARNING, logger="twiggy.voice")
+    for k in ("dgkey123", ""):
+        monkeypatch.setattr(get_settings(), "deepgram_api_key", load_key(k))
+        voice.log_key_diagnostics()
+    assert not caplog.records
+    monkeypatch.setattr(get_settings(), "deepgram_api_key", load_key('"dgkey123"'))
+    voice.log_key_diagnostics()
+    msg = " ".join(x.getMessage() for x in caplog.records)
+    assert "looks malformed" in msg and "'surrounding_quotes': True" in msg and "dgkey" not in msg
