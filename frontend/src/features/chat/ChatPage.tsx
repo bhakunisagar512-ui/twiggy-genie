@@ -17,7 +17,8 @@ export function ChatPage({ chat }: { chat: ReturnType<typeof useChat> }) {
   const { messages, busy, error, send } = chat;
   const [text, setText] = useState("");
   const end = useRef<HTMLDivElement>(null);
-  useEffect(() => end.current?.scrollIntoView({ behavior: "smooth" }), [messages]);
+  // block body on purpose: scrollIntoView() returns a Promise in current Chromium, and React would treat it as a cleanup fn
+  useEffect(() => { end.current?.scrollIntoView({ behavior: "smooth" }); }, [messages]);
   const preview = busy ? null : pendingPreview(messages);
   const submit = () => { const t = text.trim(); if (t) { setText(""); send(t); } };
 
