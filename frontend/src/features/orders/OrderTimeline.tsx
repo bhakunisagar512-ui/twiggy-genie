@@ -4,7 +4,7 @@ import { t as tr, type Key } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 import type { Order } from "@/types";
 
-export const STEPS = ["PLACED", "AWAITING_ACCEPTANCE", "PREPARING", "OUT_FOR_DELIVERY", "DELIVERED"] as const;
+export const STEPS = ["PLACED", "AWAITING_ACCEPTANCE", "ACCEPTED", "PREPARING", "OUT_FOR_DELIVERY", "DELIVERED"] as const;
 /** Orders placed before the cancellation window existed have no deadline and use the old ACCEPTED step. */
 export const LEGACY_STEPS = ["PLACED", "ACCEPTED", "PREPARING", "OUT_FOR_DELIVERY", "DELIVERED"] as const;
 const time = (iso?: string) => (iso ? new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "");

@@ -71,6 +71,14 @@ describe("timeline", () => {
     expect(by("Awaiting restaurant").getAttribute("aria-current")).toBe("step");
     expect(by("Preparing").getAttribute("data-done")).toBe("false");
   });
+  it("shows Accepted (not yet Preparing) right after the restaurant accepts", () => {
+    render(<OrderTimeline order={order(250, { status: "ACCEPTED", accepted_at: at(240), history: [{ status: "PLACED", at: PLACED }, { status: "AWAITING_ACCEPTANCE", at: at(180) }, { status: "ACCEPTED", at: at(240) }] })} />);
+    const rows = Array.from(screen.getByTestId("timeline").querySelectorAll("li"));
+    const by = (l: string) => rows.find((r) => r.textContent?.includes(l))!;
+    expect(by("Accepted").getAttribute("data-done")).toBe("true");
+    expect(by("Accepted").getAttribute("aria-current")).toBe("step");
+    expect(by("Preparing").getAttribute("data-done")).toBe("false");
+  });
   it("shows Preparing once accepted", () => {
     render(<OrderTimeline order={order(300, { status: "PREPARING", accepted_at: at(250), history: [{ status: "PLACED", at: PLACED }, { status: "AWAITING_ACCEPTANCE", at: at(180) }, { status: "PREPARING", at: at(250) }] })} />);
     const rows = Array.from(screen.getByTestId("timeline").querySelectorAll("li"));

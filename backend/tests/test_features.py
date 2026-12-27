@@ -114,7 +114,7 @@ def test_delivered_flow_emits_each_stage_once(api):
         _orders.accept(db, o["order_id"])
     age_order(o["order_id"], 60 * 6)
     items = api.get(tok, "/api/notifications").json()["items"]
-    assert sorted(i["status"] for i in items) == sorted(["PLACED", "AWAITING_ACCEPTANCE", "PREPARING", "OUT_FOR_DELIVERY", "DELIVERED"])
+    assert sorted(i["status"] for i in items) == sorted(["PLACED", "AWAITING_ACCEPTANCE", "ACCEPTED", "PREPARING", "OUT_FOR_DELIVERY", "DELIVERED"])
     assert api.get(tok, f"/api/orders/{o['order_id']}").json()["status"] == "DELIVERED"
 
 

@@ -96,7 +96,7 @@ def place_order(ctx: Context, confirmation_id: str, acknowledge_high_value: bool
 
 @mcp.tool()
 def track_order(ctx: Context, order_id: str | None = None) -> TrackOut:
-    """Status of an order (PLACED→AWAITING_ACCEPTANCE→PREPARING→OUT_FOR_DELIVERY→DELIVERED). Omit order_id for the latest order
+    """Status of an order (PLACED→[AWAITING_ACCEPTANCE]→ACCEPTED→PREPARING→OUT_FOR_DELIVERY→DELIVERED). Omit order_id for the latest order
     (plus recent_orders list), e.g. for 'track my order' / 'show my previous order'."""
     def f(db, u):
         if order_id:

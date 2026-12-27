@@ -19,7 +19,7 @@ The G1–G3 and bonus labels below follow the final-verification brief; the orig
 | Menus and dish detail with diet/allergen/spice/price filters | PASS | `catalog.get_menu`, `GET /api/restaurants/{id}/menu`, `/api/dishes/{id}` | tests; live `get_menu` |
 | ETA = prep time + distance-based travel | PASS | `services/eta.py` (haversine, `COURIER_SPEED_KMPH`, `HANDOFF_MINUTES`, configurable) | ETA tests in `test_auth_commerce.py` |
 | Cart (add/update/remove, subtotal, delivery fee, total) | PASS | `services/cart.py`; fee ₹25, free from ₹500 | tests; live |
-| Order lifecycle + simulator | PASS (documented deviation) | `services/orders.py`, `simulator/`. Lifecycle is `PLACED → AWAITING_ACCEPTANCE → PREPARING → OUT_FOR_DELIVERY → DELIVERED` (+`CANCELLED`). The brief's `ACCEPTED` step is realised as the explicit restaurant-acceptance event (`orders.accept`), shown as `AWAITING_ACCEPTANCE` until it happens, then `PREPARING`. Orders created before migration `0003` keep the literal `PLACED → ACCEPTED → PREPARING` timer flow. | tests `test_order_lifecycle_and_cancel`, `test_cancellation_window.py`; live orders `TW3B70E9E3`, `TW5EDEAB0A`, `TW30195CC4`, `TW7D792E00` |
+| Order lifecycle + simulator | PASS | `services/orders.py`, `simulator/`. Lifecycle is `PLACED → [AWAITING_ACCEPTANCE] → ACCEPTED → PREPARING → OUT_FOR_DELIVERY → DELIVERED` (+`CANCELLED`): the brief's exact sequence, with one extra waiting state between the end of the 3-minute window and the restaurant's acceptance. `orders.accept` (explicit event) sets `ACCEPTED`; the simulator advances `ACCEPTED → PREPARING` after one step. No schema change was needed. Orders created before migration `0003` keep the literal legacy timer flow. **Status:** this refinement is in the repository after `d6f7297`; the live Render service shows it only once that commit is deployed (production orders placed earlier went `AWAITING_ACCEPTANCE → PREPARING`). | tests `test_order_lifecycle_and_cancel`, `test_cancellation_window.py`; live orders `TW3B70E9E3`, `TW5EDEAB0A`, `TW30195CC4`, `TW7D792E00` |
 | Closed-restaurant protection | PASS | rejected at add, preview and place | test `test_restaurant_closes_between_preview_and_place`, `test_closed_*` |
 | Persistence / consistency | PASS | SQLAlchemy 2 + Alembic `0001–0003`, transactions, conditional updates | Neon at `0003`; 9 original orders intact |
 
@@ -33,7 +33,7 @@ The G1–G3 and bonus labels below follow the final-verification brief; the orig
 | `place_order` requires the `preview_order` confirmation id | PASS | `orders.place` | `test_preview_invalid_expired_replay_and_modification` |
 | Expiry, single use, replay protection | PASS | `confirmations` table; atomic `UPDATE … WHERE used_at IS NULL` | same test, `test_concurrent_place_only_one_wins`, `test_confirmation_is_still_single_use_and_previewed` |
 | `cancel_order` follows the 3-minute rule | PASS | same service as REST | test `test_mcp_cancel_follows_same_rules` |
-| Compatibility with real MCP clients (MCP Inspector / Claude Desktop / Cursor) | **PARTIAL — not independently tested** | config snippets in README | Tested only with the official Python MCP client and raw JSON-RPC over HTTPS. No Inspector/Claude Desktop/Cursor session was run. |
+| Compatibility with real MCP clients | **PARTIAL** | config snippets in README | **MCP Inspector (official CLI 2.21.0) PASS against production `/mcp`**: Streamable HTTP, bearer auth, `tools/list` (exactly the 8 tools, input+output schemas), `search_restaurants`, `get_menu`, per-user cart isolation, unknown order → `[ORDER_NOT_FOUND]`; missing/invalid bearer → 401. Also the official Python MCP client. **Claude Desktop and Cursor not tested.** |
 
 ## M4 — Genie agent
 | Requirement | Status | Implementation | Evidence |
@@ -52,7 +52,7 @@ The G1–G3 and bonus labels below follow the final-verification brief; the orig
 | Extra confirmation above ₹2,000 | PASS | `requires_high_value_ack` / `acknowledge_high_value` | `test_high_value_needs_second_confirmation` |
 | Prompt injection in restaurant text | PASS | `services/sanitize.py`, prompt labelling, no tool can alter rules | `test_prompt_injection_text_is_stripped`; eval intent 6 |
 | Confirmation expiry / replay; cross-user | PASS | see M3, M1 | tests above |
-| Cancellation deadline + races | PASS (SQLite-tested) | conditional UPDATEs in `orders.cancel/expire/accept` | `test_cancellation_window.py` incl. `test_concurrent_cancel_and_accept_never_conflict`; live: `409 CANCELLATION_WINDOW_EXPIRED` after the deadline. Concurrency tests ran on SQLite, not Postgres. |
+| Cancellation deadline + races | PASS | conditional UPDATEs in `orders.cancel/expire/accept` | `test_cancellation_window.py` (SQLite) **and `test_postgres_concurrency.py` (real PostgreSQL 16, 8/8 passed ×4)**: cancel vs expiry at the boundary, cancel after the deadline while still `PLACED`, cancel vs accept, duplicate cancel, duplicate accept, multiple workers, notification uniqueness — one winner, no duplicate history/notifications, never both cancelled and accepted. Run on a local PostgreSQL, not Neon. Live: `409 CANCELLATION_WINDOW_EXPIRED` after the deadline. |
 | Secret handling / log redaction | PASS | `core/logging.py`, key normalisation, MCP token-safety rule | `test_redaction_patterns`, `test_logging_filter_redacts_*`, `test_agent_security.py` |
 
 ## M6 — Evaluation
@@ -86,13 +86,13 @@ The G1–G3 and bonus labels below follow the final-verification brief; the orig
 | Voice search of restaurants/dishes and voice-driven ordering | PASS | voice → same chat pipeline → same MCP tools and gates | live run above |
 | Notifications | PASS | `services/notifications.py`, `GET /api/notifications`, unread badge | tests; live: one notification per real transition, no duplicates (`TW7D792E00`: PLACED, AWAITING_ACCEPTANCE, PREPARING; `TW6EA8626C`: PLACED, CANCELLED) |
 | 3-minute cancellation window | PASS | persisted `cancellation_deadline`, backend-authoritative | live: deadline exactly 180 s after placement; cancel inside window succeeded (`TW6EA8626C`); cancel at/after the deadline → 409 (`TW7D792E00`); UI countdown tracks the backend across reloads |
-| Restaurant acceptance after the window | PASS (simulated) | `orders.accept`; simulator accepts `SIM_ACCEPT_SECONDS` (15 s) after expiry; manual `POST /api/internal/orders/{id}/accept` needs `INTERNAL_API_TOKEN` | live: order waited in `AWAITING_ACCEPTANCE`, then `PREPARING` 15.4 s after the deadline with source `simulator`. `INTERNAL_API_TOKEN` is **not configured** in production, so manual acceptance is unavailable there; there is no real restaurant integration. |
+| Restaurant acceptance after the window | PASS (simulated) | `orders.accept`; simulator accepts `SIM_ACCEPT_SECONDS` (15 s) after expiry; manual `POST /api/internal/orders/{id}/accept` needs `INTERNAL_API_TOKEN` | live (before the `ACCEPTED` refinement was deployed): order waited in `AWAITING_ACCEPTANCE`, then moved to the accepted/preparing state 15.4 s after the deadline with source `simulator`. `INTERNAL_API_TOKEN` is **not configured** in production, so manual acceptance is unavailable there; there is no real restaurant integration. |
 | Favorites, smart alternatives, repeat-order suggestions, mobile navigation | PASS | see README | tests; live UI checked at 390 and 1440 px |
 
 ## Known limitations
-* MCP Inspector, Claude Desktop and Cursor were not independently tested.
-* The deployed Render commit cannot be read from the service itself. The deployed code was verified by behaviour (new lifecycle, routes and fields); the latest commits after `cdd7e16` change documentation only.
-* Concurrency tests run on SQLite; production runs PostgreSQL.
+* Claude Desktop and Cursor were not tested (MCP Inspector and the Python MCP client were).
+* The exact commit deployed on Render cannot be read from the service or from this environment; behaviour-level checks only. Check Render dashboard → `twiggy-genie-api` → Events/Deploys.
+* PostgreSQL concurrency tests ran on a local PostgreSQL 16, not on Neon (PostgreSQL 18, pooled); the single-use-confirmation concurrency test is SQLite-only.
 * Order status is polled, not pushed.
 * No learned preference memory, group ordering or weather/time suggestions.
 * The 40 supplied intents repeat 15 distinct requests; results come from one run per intent and LLM behaviour is non-deterministic.

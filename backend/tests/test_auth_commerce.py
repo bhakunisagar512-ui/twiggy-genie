@@ -127,7 +127,7 @@ def _lifecycle(api, t, d):
         cur = api.get(t, f"/api/orders/{o['order_id']}").json()
         if cur["status"] == "DELIVERED":
             break
-    assert [h["status"] for h in cur["history"]] == ["PLACED", "AWAITING_ACCEPTANCE", "PREPARING", "OUT_FOR_DELIVERY", "DELIVERED"]
+    assert [h["status"] for h in cur["history"]] == ["PLACED", "AWAITING_ACCEPTANCE", "ACCEPTED", "PREPARING", "OUT_FOR_DELIVERY", "DELIVERED"]
     r = api.post(t, f"/api/orders/{o['order_id']}/cancel")
     assert r.status_code == 409 and r.json()["error"]["code"] == "CANNOT_CANCEL"
     s.sim_step_seconds = 60

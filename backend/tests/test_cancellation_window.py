@@ -101,12 +101,12 @@ def test_expiry_moves_to_awaiting_and_never_prepares(api):
 
 
 # 7
-def test_explicit_acceptance_starts_preparing(api):
+def test_explicit_acceptance_moves_to_accepted(api):
     tok, o = _order(api)
     expire_window(o["order_id"])
     v = _accept(o["order_id"])
-    assert v["status"] == "PREPARING" and v["accepted_at"].endswith("Z")
-    assert [h["status"] for h in v["history"]] == ["PLACED", "AWAITING_ACCEPTANCE", "PREPARING"]
+    assert v["status"] == "ACCEPTED" and v["accepted_at"].endswith("Z")
+    assert [h["status"] for h in v["history"]] == ["PLACED", "AWAITING_ACCEPTANCE", "ACCEPTED"]
     assert _cancel_err(api, tok, o["order_id"]) == "ORDER_ALREADY_ACCEPTED"
 
 
@@ -128,8 +128,8 @@ def test_duplicate_acceptance_is_idempotent(api):
     expire_window(o["order_id"])
     first = _accept(o["order_id"])
     second = _accept(o["order_id"])
-    assert second["status"] == "PREPARING" and second["accepted_at"] == first["accepted_at"]
-    assert _notifs(o["order_id"]).count("PREPARING") == 1
+    assert second["status"] == "ACCEPTED" and second["accepted_at"] == first["accepted_at"]
+    assert _notifs(o["order_id"]).count("ACCEPTED") == 1
     assert len(second["history"]) == 3
 
 
@@ -155,9 +155,9 @@ def test_concurrent_cancel_and_accept_never_conflict(api):
         [t.start() for t in ts]; [t.join() for t in ts]
         row = _row(oid)
         statuses = [h["status"] for h in row.history]
-        assert not ({"CANCELLED", "PREPARING"} <= set(statuses)), (out, statuses)
-        assert row.status in ("CANCELLED", "PREPARING", "PLACED")
-        assert (row.status == "PREPARING") == (row.accepted_at is not None)
+        assert not ({"CANCELLED", "ACCEPTED"} <= set(statuses)), (out, statuses)
+        assert row.status in ("CANCELLED", "ACCEPTED", "PLACED")
+        assert (row.status == "ACCEPTED") == (row.accepted_at is not None)
         assert len(_notifs(oid)) == len(set(_notifs(oid)))
 
 
@@ -180,7 +180,7 @@ def test_mcp_cancel_follows_same_rules(api, mcp_call):
     err, msg = mcp_call(tok2, "cancel_order", {"order_id": o2["order_id"]})
     assert err and "accepted" in msg
     err, res = mcp_call(tok2, "track_order", {"order_id": o2["order_id"]})
-    assert not err and res["status"] == "PREPARING" and res["accepted_at"]
+    assert not err and res["status"] == "ACCEPTED" and res["accepted_at"]
 
 
 # 12
@@ -214,9 +214,9 @@ def test_internal_accept_endpoint_is_locked_down(api):
         assert httpx.post(url).status_code == 403
         assert httpx.post(url, headers={"X-Internal-Token": "wrong"}).status_code == 403
         assert httpx.post(url, headers=api.h(tok)).status_code == 403    # a user JWT is not enough
-        assert _row(o["order_id"]).status != "PREPARING"
+        assert _row(o["order_id"]).status != "ACCEPTED"
         r = httpx.post(url, headers={"X-Internal-Token": "t" * 32})
-        assert r.status_code == 200 and r.json()["status"] == "PREPARING"
+        assert r.status_code == 200 and r.json()["status"] == "ACCEPTED"
     finally:
         s.internal_api_token = ""
 
@@ -238,7 +238,7 @@ def test_simulated_restaurant_accepts_only_after_awaiting_and_delay(api):
         s.sim_accept_seconds = 0
         with SessionLocal() as db:
             svc.simulate_restaurant_acceptance(db)
-        assert _row(o["order_id"]).status == "PREPARING"
+        assert _row(o["order_id"]).status == "ACCEPTED"
     finally:
         s.sim_accept_seconds = 15
 
@@ -253,3 +253,21 @@ def test_confirmation_is_still_single_use_and_previewed(api):
     assert api.post(tok, "/api/orders", {"confirmation_id": cid}).status_code == 201
     r = api.post(tok, "/api/orders", {"confirmation_id": cid})
     assert r.status_code == 409 and r.json()["error"]["code"] == "CONFIRMATION_USED"
+
+
+def test_accepted_then_preparing_after_one_step_and_one_notification_each(api):
+    """Externally visible lifecycle: PLACED -> (AWAITING_ACCEPTANCE) -> ACCEPTED -> PREPARING -> OUT_FOR_DELIVERY -> DELIVERED."""
+    tok, o = _order(api)
+    oid = o["order_id"]
+    expire_window(oid)
+    _accept(oid)
+    assert _row(oid).status == "ACCEPTED"
+    with SessionLocal() as db:                                           # one simulator step later (step = 60 s in tests)
+        x = db.get(Order, oid)
+        x.status_changed_at -= timedelta(seconds=61)
+        db.commit()
+        svc.advance_all(db)
+        svc.advance_all(db)                                              # a second worker pass must not repeat the transition
+    assert _row(oid).status == "PREPARING"
+    assert [h["status"] for h in _row(oid).history] == ["PLACED", "AWAITING_ACCEPTANCE", "ACCEPTED", "PREPARING"]
+    assert _notifs(oid) == ["PLACED", "AWAITING_ACCEPTANCE", "ACCEPTED", "PREPARING"]

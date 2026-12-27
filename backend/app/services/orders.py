@@ -12,8 +12,9 @@ from .catalog import default_address
 
 # Orders placed before the cancellation window existed (cancellation_deadline IS NULL) keep this legacy timer flow.
 FLOW = ["PLACED", "ACCEPTED", "PREPARING", "OUT_FOR_DELIVERY", "DELIVERED"]
-# New lifecycle: PLACED --(deadline passes)--> AWAITING_ACCEPTANCE --(explicit restaurant event)--> PREPARING -> ...
-POST_ACCEPT = ["PREPARING", "OUT_FOR_DELIVERY", "DELIVERED"]
+# New lifecycle: PLACED --(deadline passes)--> AWAITING_ACCEPTANCE --(explicit restaurant event)--> ACCEPTED -> PREPARING -> ...
+# (the brief's PLACED->ACCEPTED->PREPARING->OUT_FOR_DELIVERY->DELIVERED, with an extra waiting state between PLACED and ACCEPTED)
+POST_ACCEPT = ["ACCEPTED", "PREPARING", "OUT_FOR_DELIVERY", "DELIVERED"]
 ACTIVE = ["PLACED", "ACCEPTED", "AWAITING_ACCEPTANCE", "PREPARING", "OUT_FOR_DELIVERY"]
 UTC = timezone.utc
 
@@ -168,7 +169,7 @@ def advance_all(db: Session) -> int:
 
 
 def accept(db: Session, order_id: str, source: str = "restaurant") -> dict:
-    """Explicit restaurant acceptance event: AWAITING_ACCEPTANCE -> PREPARING. Idempotent; never for cancelled orders."""
+    """Explicit restaurant acceptance event: AWAITING_ACCEPTANCE -> ACCEPTED. Idempotent; never for cancelled orders."""
     o = db.get(Order, order_id)
     if not o:
         raise DomainError("ORDER_NOT_FOUND", f"No order {order_id}", 404)
@@ -184,7 +185,7 @@ def accept(db: Session, order_id: str, source: str = "restaurant") -> dict:
         raise DomainError("NOT_AWAITING_ACCEPTANCE", f"Order is {st}; only AWAITING_ACCEPTANCE orders can be accepted", 409)
     now = _now()
     res = db.execute(update(Order).where(Order.id == o.id, Order.status == "AWAITING_ACCEPTANCE")
-                     .values(status="PREPARING", accepted_at=now, status_changed_at=_naive(now)).execution_options(synchronize_session=False))
+                     .values(status="ACCEPTED", accepted_at=now, status_changed_at=_naive(now)).execution_options(synchronize_session=False))
     if res.rowcount != 1:
         db.refresh(o)
         st = o.status
@@ -192,7 +193,7 @@ def accept(db: Session, order_id: str, source: str = "restaurant") -> dict:
         if st in POST_ACCEPT:
             return order_view(o)
         raise DomainError("ORDER_CANCELLED" if st == "CANCELLED" else "NOT_AWAITING_ACCEPTANCE", f"Order is {st}", 409)
-    _record(db, o, "PREPARING", now, source=source)
+    _record(db, o, "ACCEPTED", now, source=source)
     db.commit()
     return order_view(o)
 
@@ -255,7 +256,7 @@ def cancel(db: Session, user: User, order_id: str) -> dict:
     if st in ("AWAITING_ACCEPTANCE", "PLACED"):
         raise DomainError("CANCELLATION_WINDOW_EXPIRED",
                           "The 3-minute cancellation window has ended; the order is waiting for the restaurant", 409)
-    if st in ("PREPARING", "OUT_FOR_DELIVERY"):
+    if st in ("ACCEPTED", "PREPARING", "OUT_FOR_DELIVERY"):
         raise DomainError("ORDER_ALREADY_ACCEPTED", f"The restaurant already accepted this order ({st}); it can no longer be cancelled", 409)
     raise DomainError("CANNOT_CANCEL", f"Order is {st} and cannot be cancelled", 409)
 
