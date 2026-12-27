@@ -88,6 +88,12 @@ New: `GET /api/notifications`, `POST /api/notifications/read` (`{ids?|order_id?}
 **Alternatives.** `services/alternatives.py` scores open, safe, in-budget dishes in the user's city (name-token overlap, same cuisine, same veg type, price proximity, rating) and gives a reason such as "similar dish, same North Indian cuisine, ₹40 cheaper, rated 4.5".
 **Notifications.** Rows are written in `orders.place/advance/cancel` — exactly where status changes — unique per `(order, status)`, never back-filled. `GET /api/notifications` also advances the caller's active orders, so polling works even with `SIM_ENABLED=false`.
 
+## Navigation & mobile layout
+**Routing.** A tiny hash router (`lib/route.ts`): `#/` Home (chat), `#/orders[/<id>]`, `#/notifications`, `#/favorites`, `#/profile`. Browser Back/Forward work, and order detail is deep-linkable.
+**Desktop (≥768px).** Left sidebar with Home, Orders, Notifications (unread badge), Favorites, Profile; the active item has a left bar and `aria-current="page"`. The logo goes Home. The cart is docked at ≥1024px.
+**Mobile (<768px).** A bottom tab bar (same five destinations, safe-area aware, hidden while the on-screen keyboard is open), a header with a history drawer and a cart button that opens a slide-over cart sheet. Every secondary page has a "← Home" header button. Inputs are 16px (no iOS zoom) and tap targets are ≥40px. The layout uses `100dvh` and `interactive-widget=resizes-content` so the chat input is not covered by the keyboard.
+Audited at 320/375/390/430/768/1024/1440 px: no horizontal overflow, no page-level scroll. No backend, MCP or order-logic changes.
+
 ## ETA & pricing (configurable)
 `ETA = prep_minutes + ceil(haversine_km / COURIER_SPEED_KMPH × 60 + HANDOFF_MINUTES)` (30 km/h, 3 min). Delivery location = default address (city centre for eval users). Delivery fee ₹25, free from ₹500 subtotal (`DELIVERY_FEE`, `FREE_DELIVERY_ABOVE`). "Budget" is compared with the **total including delivery**.
 

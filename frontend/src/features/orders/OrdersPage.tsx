@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { ChevronLeft, PackageSearch } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Badge, Card } from "@/components/ui/card";
+import { PageHeader } from "@/components/PageHeader";
 import { useLang, useT } from "@/contexts/AppContext";
 import { api } from "@/services/api";
 import { t as tr, type Key } from "@/lib/i18n";
@@ -9,23 +10,28 @@ import { cn, inr } from "@/lib/utils";
 import type { NotificationsData, Order } from "@/types";
 import { OrderTimeline } from "./OrderTimeline";
 
-interface Props { version: number; notifications?: NotificationsData | null; onRead?: (orderId: string) => void; focusOrderId?: string | null }
+interface Props { version: number; notifications?: NotificationsData | null; onRead?: (orderId: string) => void; focusOrderId?: string | null;
+  /** Controlled selection (URL-driven). Omit for internal state. */ orderId?: string | null; onSelect?: (orderId: string | null) => void }
 
-export function OrdersPage({ version, notifications, onRead, focusOrderId }: Props) {
+export function OrdersPage({ version, notifications, onRead, focusOrderId, orderId, onSelect }: Props) {
   const t = useT(); const lang = useLang();
   const [orders, setOrders] = useState<Order[] | null>(null);
-  const [selected, setSelected] = useState<string | null>(focusOrderId ?? null);
+  const [local, setLocal] = useState<string | null>(focusOrderId ?? null);
+  const controlled = onSelect !== undefined;
+  const selected = controlled ? orderId ?? null : local;
+  const setSelected = (id: string | null) => (controlled ? onSelect!(id) : setLocal(id));
   const load = () => api.orders().then(setOrders).catch(() => setOrders((o) => o ?? []));
   useEffect(() => { load(); const i = setInterval(load, 4000); return () => clearInterval(i); }, [version]);
-  useEffect(() => { if (focusOrderId) setSelected(focusOrderId); }, [focusOrderId]);
+  useEffect(() => { if (!controlled && focusOrderId) setLocal(focusOrderId); }, [focusOrderId]);
   const unreadFor = (id: string) => (notifications?.items ?? []).filter((n) => n.order_id === id && !n.read).length;
   // opening an order's tracking view marks its notifications read; new updates arriving while it's open are read too
   const sel = orders?.find((o) => o.order_id === selected) ?? null;
   const selUnread = sel ? unreadFor(sel.order_id) : 0;
   useEffect(() => { if (sel && selUnread > 0) onRead?.(sel.order_id); }, [sel?.order_id, selUnread]);
 
-  if (!orders) return <div className="p-8 text-slate-400">Loading orders…</div>;
-  if (!orders.length) return (<div className="flex h-full flex-col items-center justify-center text-slate-400"><PackageSearch className="mb-2 h-10 w-10" />{t("noOrders")}</div>);
+  const shell = (body: React.ReactNode) => (<div className="flex h-full flex-col"><PageHeader title={sel ? t("orderTracking") : t("yourOrders")} /><div className="min-h-0 flex-1">{body}</div></div>);
+  if (!orders) return shell(<div className="p-8 text-slate-400">Loading orders…</div>);
+  if (!orders.length) return shell(<div className="flex h-full flex-col items-center justify-center px-6 text-center text-slate-400"><PackageSearch className="mb-2 h-10 w-10" />{t("noOrders")}</div>);
   const groups: [Key, Order[]][] = [
     ["active", orders.filter((o) => !["DELIVERED", "CANCELLED"].includes(o.status))],
     ["delivered", orders.filter((o) => o.status === "DELIVERED")],
@@ -33,10 +39,9 @@ export function OrdersPage({ version, notifications, onRead, focusOrderId }: Pro
   ];
   const badge = (s: string) => <Badge className={cn(s === "DELIVERED" && "bg-emerald-50 text-emerald-700", s === "CANCELLED" && "bg-red-50 text-red-700", !["DELIVERED", "CANCELLED"].includes(s) && "bg-brand-50 text-brand-700")}>{tr(lang, s as Key)}</Badge>;
 
-  return (
-    <div className="grid h-full md:grid-cols-[minmax(280px,360px)_1fr]">
-      <div className={cn("scroll-thin space-y-4 overflow-y-auto border-r border-slate-100 p-4", sel && "hidden md:block")}>
-        <h2 className="text-xl font-extrabold">{t("yourOrders")}</h2>
+  return shell(
+    <div className="grid h-full grid-cols-1 md:grid-cols-[minmax(280px,360px)_1fr]">
+      <div className={cn("scroll-thin min-h-0 space-y-4 overflow-y-auto border-r border-slate-100 p-3 md:p-4", sel && "hidden md:block")}>
         {groups.map(([key, list]) => list.length > 0 && (
           <section key={key} aria-label={t(key)} className="space-y-2">
             <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-400">{t(key)} · {list.length}</h3>
@@ -53,11 +58,11 @@ export function OrdersPage({ version, notifications, onRead, focusOrderId }: Pro
               </button>))}
           </section>))}
       </div>
-      <div className={cn("scroll-thin overflow-y-auto p-6", !sel && "hidden md:block")}>
+      <div className={cn("scroll-thin min-h-0 overflow-y-auto p-3 md:p-6", !sel && "hidden md:block")}>
         {!sel ? <div className="mt-24 text-center text-slate-400">{t("pickOrder")}</div> : (
           <div className="mx-auto max-w-lg animate-fadeUp space-y-4" data-testid="order-detail">
-            <button className="flex items-center gap-1 text-sm text-slate-500 md:hidden" onClick={() => setSelected(null)}><ChevronLeft className="h-4 w-4" />{t("yourOrders")}</button>
-            <div className="flex items-start justify-between"><div><h2 className="text-xl font-extrabold">{sel.restaurant_name}</h2><div className="font-mono text-xs text-slate-400">#{sel.order_id}</div></div>{badge(sel.status)}</div>
+            <button className="flex h-11 items-center gap-1 text-sm font-medium text-slate-500 md:hidden" onClick={() => setSelected(null)}><ChevronLeft className="h-4 w-4" />{t("backToOrders")}</button>
+            <div className="flex items-start justify-between"><div><h2 className="min-w-0 break-words text-xl font-extrabold">{sel.restaurant_name}</h2><div className="font-mono text-xs text-slate-400">#{sel.order_id}</div></div>{badge(sel.status)}</div>
             <Card className="p-4"><OrderTimeline order={sel} /></Card>
             <Card className="space-y-1 p-4 text-sm">
               {sel.items.map((i, k) => (<div key={k} className="flex justify-between"><span>{i.quantity} × {i.name}</span><span>{inr(i.unit_price * i.quantity)}</span></div>))}
@@ -65,9 +70,8 @@ export function OrdersPage({ version, notifications, onRead, focusOrderId }: Pro
               <div className="flex justify-between font-bold"><span>Total</span><span>{inr(sel.total)}</span></div>
               {sel.eta_remaining_min != null && <div className="text-xs text-slate-400">{t("minLeft", { n: sel.eta_remaining_min })}</div>}
             </Card>
-            {["PLACED", "ACCEPTED"].includes(sel.status) && <Button variant="outline" size="sm" onClick={() => api.cancelOrder(sel.order_id).then(load)}>{t("cancelOrder")}</Button>}
+            {["PLACED", "ACCEPTED"].includes(sel.status) && <Button variant="outline" className="w-full sm:w-auto" onClick={() => api.cancelOrder(sel.order_id).then(load)}>{t("cancelOrder")}</Button>}
           </div>)}
       </div>
-    </div>
-  );
+    </div>);
 }

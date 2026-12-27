@@ -12,7 +12,7 @@ const button = cva(
         ghost: "hover:bg-slate-100",
         soft: "bg-brand-50 text-brand-700 hover:bg-brand-100",
       },
-      size: { sm: "h-8 px-3", md: "h-10 px-4", lg: "h-12 px-6 text-base", icon: "h-8 w-8" },
+      size: { sm: "h-10 px-3 md:h-8", md: "h-11 px-4 md:h-10", lg: "h-12 px-6 text-base", icon: "h-10 w-10 md:h-8 md:w-8" },
     },
     defaultVariants: { variant: "default", size: "md" },
   },
