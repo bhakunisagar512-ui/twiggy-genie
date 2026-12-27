@@ -8,6 +8,32 @@ AI food ordering through **any MCP-compatible assistant** (built for Claude Desk
 
 **Live deployment** — frontend: https://twiggy-genie-snowy-eight.vercel.app/ · backend + MCP: https://twiggy-genie-api-tbg4.onrender.com (`/api/health`, `/mcp`) · database: Neon PostgreSQL (Alembic head `0003`). Verification evidence is under [Production deployment & testing](#production-deployment--testing).
 
+## Feature status (honest summary)
+
+| Area | Status |
+|---|---|
+| M1 Auth & profile · M2 Restaurants/menus/cart/orders · M3 Remote authenticated MCP (8 tools) · M4 Genie agent over MCP · M5 Guardrails & two-step confirmation · M6 Evaluation endpoint + harness | **Implemented** (evidence: [ASSIGNMENT_COMPLIANCE.md](ASSIGNMENT_COMPLIANCE.md)) |
+| G1 Streaming + readable tool trace | **Implemented** |
+| G2 Preference memory | **Implemented** (learned from orders + explicit likes/dislikes, view/edit/reset). Dislikes are code-enforced for "usual order"/suggestions, prompt-guided for free-form agent orders; memory is managed on the Profile page, not captured from chat |
+| G3 Live order tracking (SSE) | **Implemented for the Orders page** (SSE + `Last-Event-ID` replay + polling fallback). The order card inside the chat still polls |
+| Bonus: Voice in/out (Deepgram), Hindi/Hinglish | **Implemented** |
+| Bonus: Group ordering via shared link | **Not implemented** |
+| Bonus: Time/weather suggestions | **Not implemented** |
+| Extras: favorites, notifications, smart alternatives, repeat-order suggestions, 3-minute cancellation window + restaurant acceptance (`ACCEPTED`) | **Implemented** |
+
+**How evaluators can test:** `POST /api/eval/token` (JSON `{"diet","allergens","city","budget"}`) returns a bearer token for a fresh user, valid for REST and for `/mcp` (`Authorization: Bearer <token>`). Or open the frontend, register, and ask Genie for food.
+
+## AI usage log
+
+* **Build assistant:** this project was built with Claude Code (Anthropic's CLI agent) writing and testing the code under the author's direction. The author set requirements, approved every production-affecting step (Neon backup branches, migrations `0003` and `0004`, pushes), and verified voice in production personally. Claude proposed designs, wrote code/tests/docs, ran test suites, and ran production smoke tests with disposable eval users.
+* **Runtime LLM:** Genie uses Anthropic `claude-haiku-5-5` via the Anthropic SDK (tool calling over MCP). The LLM only interprets language and calls tools; every safety and commerce rule is enforced in backend code. Preference memory, recommendations, alternatives and live tracking use **no** LLM calls.
+* **Voice:** Deepgram (STT/TTS), backend-mediated.
+* **Verification honesty:** claims in this repo are backed by the test logs and production smoke runs recorded in README / ASSIGNMENT_COMPLIANCE.md; anything not independently tested is stated as such (e.g. Claude Desktop/Cursor, Render commit hash).
+
+## Production smoke test (2026-12-27, deployed `3e44bb9`, Neon at Alembic `0004`)
+
+Fresh disposable eval users only, simulated orders. 39 of 40 scripted checks passed first time; the one failure was an assumption in my check (the suggested dish need not be the exact dish ordered), re-verified separately (dish excluded while disliked, returns when removed). Covered: REST auth, search/menu, preview → place, confirmation replay (409) / bogus (403) / other user's (rejected), cancel inside window, cancel after window rejected, notifications unique per (order,status); G2 learning (cancelled excluded), edit, dislike/budget/allergen guardrails, isolation, reset (orders kept); G3 snapshot, live `AWAITING_ACCEPTANCE` → `ACCEPTED` pushes with no duplicate ids, `Last-Event-ID` replay, 401 without token, 404 for another user's order, user-stream isolation, polling endpoint intact; MCP (official Python client) initialize, 8 tools, search/menu/cart/preview/place/track/cancel, bogus and replayed confirmation rejected, cross-user track rejected, 401 without/with invalid token. Fresh Edge browser context: landing loads with empty storage, chat → preview → simulated order with 02:59 countdown, Orders page shows the Live indicator, Profile shows the memory card, 0 JS errors / 0 5xx. (An automated fresh context, not a manually opened Incognito window.) The polling fallback itself is covered by frontend unit tests, not forced in production.
+
 ## Features
 * 8-tool remote MCP server (Streamable HTTP, bearer auth, typed in/out schemas) at `/mcp`; Genie uses the *same* tools with the user's own token.
 * Commerce API: auth (bcrypt + JWT), profile/allergens/budget/address, restaurants & menus with diet/allergen/spice/price/ETA filters, cart, orders, and an order lifecycle `PLACED → [AWAITING_ACCEPTANCE] → ACCEPTED → PREPARING → OUT_FOR_DELIVERY → DELIVERED` (plus `CANCELLED`; `AWAITING_ACCEPTANCE` is the short waiting state between the end of the cancellation window and the restaurant's acceptance) with a **3-minute, backend-authoritative cancellation window** and an explicit restaurant-acceptance event (see below).
@@ -20,7 +46,7 @@ AI food ordering through **any MCP-compatible assistant** (built for Claude Desk
 * **English / Hindi** (+ Auto): preference saved per user, applies to chat and voice (STT language follows it; Hindi/Hinglish "yes" is accepted by the confirmation gate).
 * **Favorites** (restaurants and dishes), per-user, with a dedicated page.
 * **Order notifications & tracking**: "Order notifications (N unread)" tag with the latest update, orders list grouped by status, per-order timeline Placed → Awaiting restaurant → Accepted → Preparing → Out for delivery → Delivered (cancelled orders shown separately), a live cancel countdown, read/unread state. Notifications are created only by real status changes. Live updates are pushed over SSE with automatic polling fallback (see below).
-* Evaluation harness over the 40 supplied intents with deterministic checks, token/cost/latency tracking; 177 backend and 57 frontend tests.
+* Evaluation harness over the 40 supplied intents with deterministic checks, token/cost/latency tracking; 197 backend (+8 PostgreSQL) and 63 frontend tests.
 
 See [ARCHITECTURE.md](ARCHITECTURE.md) for design, data flow and why confirmation is enforced in code.
 

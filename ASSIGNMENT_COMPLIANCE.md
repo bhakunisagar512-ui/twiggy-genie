@@ -69,8 +69,8 @@ The G1–G3 and bonus labels below follow the final-verification brief; the orig
 | Item | Status | Implementation | Evidence / gap |
 |---|---|---|---|
 | G1 Streaming responses and readable tool-call trace | PASS | SSE `/api/chat/stream`; `ToolTrace.tsx` | frontend tests; live chat showed tool trace |
-| G2 Preference memory | **PARTIAL** | stored diet/allergens/budget/language, favorites, and repeat-order suggestions from real order history (`services/recommendations.py`) | There is **no learned preference model** (no inferred tastes over time). |
-| G3 Live tracking pushed into chat (SSE/WebSocket) | **NOT IMPLEMENTED** | Order status is tracked by **polling** (Orders page 4 s, order card 5 s) with notifications; nothing pushes status into the chat stream | polling is not SSE/WebSocket push |
+| G2 Preference memory | PASS | learned preferences from non-cancelled orders (frequency + recency), explicit likes/dislikes, persisted per user (`user_preferences`, Alembic `0004`), view/edit/reset on Profile, injected into Genie context, suggestions filtered by diet/allergens/budget/open/dislikes | 12 backend + frontend tests; production smoke 2026-12-27 (learning, edit, guardrails, isolation, reset). Gap: dislikes are prompt-guided for free-form agent orders; memory is not captured from chat |
+| G3 Live order tracking (SSE) | PASS (Orders page) | `GET /api/orders/events`, `GET /api/orders/{id}/events`; DB-backed event log (`notifications`), snapshot + `Last-Event-ID` replay, per-user isolation, connection cap/cleanup, frontend reconnect + polling fallback | 7 backend tests over real HTTP streams; production smoke: live `AWAITING_ACCEPTANCE`→`ACCEPTED` pushes, replay, 401/404, isolation. Gap: the in-chat order card still polls; fallback verified by unit tests, not forced in production |
 
 ## Bonus
 | Item | Status | Implementation | Evidence / gap |
@@ -90,9 +90,10 @@ The G1–G3 and bonus labels below follow the final-verification brief; the orig
 | Favorites, smart alternatives, repeat-order suggestions, mobile navigation | PASS | see README | tests; live UI checked at 390 and 1440 px |
 
 ## Known limitations
+* Render's deployed commit hash cannot be read from here; deployment of `3e44bb9` was confirmed by behaviour (new endpoints answer 401 instead of 404, new frontend bundle served), not by the dashboard.
 * Claude Desktop and Cursor were not tested (MCP Inspector and the Python MCP client were).
 * The exact commit deployed on Render cannot be read from the service or from this environment; behaviour-level checks only. Check Render dashboard → `twiggy-genie-api` → Events/Deploys.
 * PostgreSQL concurrency tests ran on a local PostgreSQL 16, not on Neon (PostgreSQL 18, pooled); the single-use-confirmation concurrency test is SQLite-only.
-* Order status is polled, not pushed.
-* No learned preference memory, group ordering or weather/time suggestions.
+* Orders page is push (SSE); the in-chat order card still polls (5 s).
+* Group ordering and time/weather suggestions are not implemented.
 * The 40 supplied intents repeat 15 distinct requests; results come from one run per intent and LLM behaviour is non-deterministic.
