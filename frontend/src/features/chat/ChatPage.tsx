@@ -8,6 +8,7 @@ import type { VoiceApi } from "@/hooks/useVoice";
 import { cn } from "@/lib/utils";
 import type { Language } from "@/types";
 import { ConfirmCard, RestaurantCards } from "./Cards";
+import { OrderPlacedCard } from "./OrderPlacedCard";
 import { ToolTrace } from "./ToolTrace";
 import { UsualCard } from "./UsualCard";
 import { VoiceBar } from "./VoiceBar";
@@ -55,6 +56,7 @@ export function ChatPage({ chat, voice, language, onLanguage }: Props) {
                 </div>
               )}
               {m.role === "assistant" && <RestaurantCards events={m.trace} onAsk={send} />}
+              {m.role === "assistant" && <OrderPlacedCard events={m.trace} />}
               {m.role === "assistant" && i === messages.length - 1 && preview && <ConfirmCard preview={preview} busy={busy} onAsk={send} />}
             </div>
           </div>

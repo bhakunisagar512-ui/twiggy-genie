@@ -5,7 +5,7 @@ from sqlalchemy.orm import Session
 from ..models import Notification, Order, User, utcnow
 
 PHRASES = {
-    "PLACED": "was placed", "ACCEPTED": "is accepted", "PREPARING": "is preparing",
+    "PLACED": "was placed", "AWAITING_ACCEPTANCE": "is waiting for restaurant confirmation", "ACCEPTED": "is accepted", "PREPARING": "was accepted and is being prepared",
     "OUT_FOR_DELIVERY": "is out for delivery", "DELIVERED": "was delivered", "CANCELLED": "was cancelled",
 }
 

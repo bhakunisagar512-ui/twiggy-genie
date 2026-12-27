@@ -4,15 +4,18 @@ import { t as tr, type Key } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 import type { Order } from "@/types";
 
-export const STEPS = ["PLACED", "ACCEPTED", "PREPARING", "OUT_FOR_DELIVERY", "DELIVERED"] as const;
+export const STEPS = ["PLACED", "AWAITING_ACCEPTANCE", "PREPARING", "OUT_FOR_DELIVERY", "DELIVERED"] as const;
+/** Orders placed before the cancellation window existed have no deadline and use the old ACCEPTED step. */
+export const LEGACY_STEPS = ["PLACED", "ACCEPTED", "PREPARING", "OUT_FOR_DELIVERY", "DELIVERED"] as const;
 const time = (iso?: string) => (iso ? new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "");
 
 /** Vertical tracking timeline built only from the order's real status history. */
 export function OrderTimeline({ order }: { order: Order }) {
   const lang = useLang(); const t = useT();
   const at = Object.fromEntries(order.history.map((h) => [h.status, h.at]));
+  const STEPS_ = order.cancellation_deadline ? STEPS : LEGACY_STEPS;
   if (order.status === "CANCELLED") {
-    const reached = STEPS.filter((s) => at[s]);
+    const reached = STEPS_.filter((s) => at[s]);
     return (
       <ol data-testid="timeline" aria-label="Order tracking" className="space-y-3">
         {reached.map((s) => (<Row key={s} done label={tr(lang, s as Key)} at={time(at[s])} />))}
@@ -21,10 +24,10 @@ export function OrderTimeline({ order }: { order: Order }) {
       </ol>
     );
   }
-  const idx = STEPS.indexOf(order.status as (typeof STEPS)[number]);
+  const idx = (STEPS_ as readonly string[]).indexOf(order.status);
   return (
     <ol data-testid="timeline" aria-label="Order tracking" className="space-y-3">
-      {STEPS.map((s, i) => (<Row key={s} done={i <= idx} current={i === idx && s !== "DELIVERED"} label={tr(lang, s as Key)} at={time(at[s])} last={i === STEPS.length - 1} />))}
+      {STEPS_.map((s, i) => (<Row key={s} done={i <= idx} current={i === idx && s !== "DELIVERED"} label={tr(lang, s as Key)} at={time(at[s])} last={i === STEPS_.length - 1} />))}
     </ol>
   );
 }

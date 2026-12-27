@@ -131,6 +131,9 @@ class Order(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
     status_changed_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
     history: Mapped[list] = mapped_column(JSON, default=list)
+    # NULL for orders placed before the cancellation window existed (they never get a new window).
+    cancellation_deadline: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    accepted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     items: Mapped[list["OrderItem"]] = relationship(back_populates="order", cascade="all, delete-orphan")
     restaurant: Mapped[Restaurant] = relationship()
 

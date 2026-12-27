@@ -166,6 +166,19 @@ def cancel(oid: str, u: User = Depends(current_user), db: Session = Depends(get_
     return orders.cancel(db, u, oid)
 
 
+@router.post("/internal/orders/{oid}/accept")
+def internal_accept(oid: str, x_internal_token: str | None = Header(None), db: Session = Depends(get_db)):
+    """Restaurant-acceptance event for the SIMULATED environment / authorised tests. Not user-callable:
+    disabled (404) unless INTERNAL_API_TOKEN is configured, and requires that token in X-Internal-Token."""
+    import secrets as _secrets
+    tok = get_settings().internal_api_token
+    if not tok:
+        raise DomainError("NOT_FOUND", "Not found", 404)
+    if not x_internal_token or not _secrets.compare_digest(x_internal_token.encode(), tok.encode()):
+        raise DomainError("FORBIDDEN", "Invalid internal token", 403)
+    return orders.accept(db, oid, source="internal-api")
+
+
 # ---- Genie chat (SSE) ----
 @router.post("/chat/stream")
 async def chat_stream(body: ChatIn, authorization: str = Header(default=""), u: User = Depends(current_user)):
@@ -214,7 +227,7 @@ def _advance_active(db: Session, u: User) -> None:
     """Make sure polling sees real progress even if the background simulator is off."""
     from sqlalchemy.exc import IntegrityError
     try:
-        for o in db.scalars(select(orders.Order).where(orders.Order.user_id == u.id, orders.Order.status.in_(orders.FLOW[:-1]))):
+        for o in db.scalars(select(orders.Order).where(orders.Order.user_id == u.id, orders.Order.status.in_(orders.ACTIVE))):
             orders.advance(db, o)
         db.commit()
     except IntegrityError:  # the simulator recorded the same transition first

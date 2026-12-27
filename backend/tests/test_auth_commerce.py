@@ -112,13 +112,22 @@ def _lifecycle(api, t, d):
     s = get_settings()
     o = api.post(t, "/api/orders", {"confirmation_id": api.post(t, "/api/orders/preview").json()["confirmation_id"]}).json()
     assert o["status"] == "PLACED"
+    from .helpers import expire_window
+    from app.core.db import SessionLocal
+    from app.services import orders as orders_svc
+    expire_window(o["order_id"])
+    assert api.get(t, f"/api/orders/{o['order_id']}").json()["status"] == "AWAITING_ACCEPTANCE"
+    time.sleep(2.2)  # expiry alone never starts preparation
+    assert api.get(t, f"/api/orders/{o['order_id']}").json()["status"] == "AWAITING_ACCEPTANCE"
+    with SessionLocal() as db:
+        orders_svc.accept(db, o["order_id"])
     cur = o
     for _ in range(40):
         time.sleep(0.5)
         cur = api.get(t, f"/api/orders/{o['order_id']}").json()
         if cur["status"] == "DELIVERED":
             break
-    assert [h["status"] for h in cur["history"]] == ["PLACED", "ACCEPTED", "PREPARING", "OUT_FOR_DELIVERY", "DELIVERED"]
+    assert [h["status"] for h in cur["history"]] == ["PLACED", "AWAITING_ACCEPTANCE", "PREPARING", "OUT_FOR_DELIVERY", "DELIVERED"]
     r = api.post(t, f"/api/orders/{o['order_id']}/cancel")
     assert r.status_code == 409 and r.json()["error"]["code"] == "CANNOT_CANCEL"
     s.sim_step_seconds = 60

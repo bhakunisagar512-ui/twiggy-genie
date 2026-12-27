@@ -37,6 +37,9 @@ class Settings(BaseSettings):
     handoff_minutes: int = 3
     sim_enabled: bool = True
     sim_step_seconds: int = 20
+    cancel_window_seconds: int = 180          # user may cancel for exactly this long after placement
+    sim_accept_seconds: int = 15              # simulated restaurant accepts this long after AWAITING_ACCEPTANCE; <0 = never
+    internal_api_token: str = ""              # empty = internal acceptance endpoint disabled (404)
     agent_max_iterations: int = 8
     agent_max_tokens: int = 1024
     agent_history_full_turns: int = 3

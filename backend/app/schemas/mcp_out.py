@@ -53,6 +53,8 @@ class OrderOut(BaseModel):
     order_id: str; status: str; restaurant_id: str; restaurant_name: str | None; items: list[OrderItemOut]
     subtotal: int; delivery_fee: int; total: int; eta_min: int; eta_remaining_min: int | None
     placed_at: str; history: list[dict[str, Any]]
+    cancellation_deadline: str | None = None; cancellable: bool = False; cancel_seconds_remaining: int = 0
+    accepted_at: str | None = None; server_time: str | None = None
 
 
 class TrackOut(OrderOut):

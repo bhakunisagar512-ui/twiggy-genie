@@ -12,7 +12,8 @@ async def run_simulator(interval: float = 3.0):
         try:
             def tick():
                 with SessionLocal() as db:
-                    return orders.advance_all(db)
+                    n = orders.advance_all(db)
+                    return n + orders.simulate_restaurant_acceptance(db)
             await asyncio.to_thread(tick)
         except Exception:
             log.exception("simulator tick failed")

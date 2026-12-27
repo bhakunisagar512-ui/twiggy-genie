@@ -86,8 +86,9 @@ describe("order timeline & orders page", () => {
     expect(screen.getByTestId("timeline")).toBeTruthy();
     await waitFor(() => expect(onRead).toHaveBeenCalledWith("TW1A2B3C4D"));
   });
-  it("only offers cancel while PLACED/ACCEPTED", async () => {
-    A.orders.mockResolvedValue([order({ status: "PLACED" }), order({ order_id: "TWX", status: "OUT_FOR_DELIVERY" })]);
+  it("only offers cancel while the backend says the window is open", async () => {
+    const T = Date.now();
+    A.orders.mockResolvedValue([order({ status: "PLACED", placed_at: new Date(T).toISOString(), server_time: new Date(T).toISOString(), cancellation_deadline: new Date(T + 180000).toISOString() }), order({ order_id: "TWX", status: "OUT_FOR_DELIVERY" })]);
     render(<OrdersPage version={0} focusOrderId="TWX" />);
     await screen.findByTestId("order-detail");
     expect(screen.queryByText("Cancel order")).toBeNull();

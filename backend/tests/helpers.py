@@ -40,3 +40,12 @@ def expire_confirmation(cid):
         c = db.get(Confirmation, cid)
         c.expires_at = utcnow() - timedelta(seconds=1)
         db.commit()
+
+
+def expire_window(order_id, seconds_past=1):
+    """Move the persisted cancellation deadline into the past (status is deliberately NOT touched)."""
+    from datetime import datetime, timedelta, timezone
+    with SessionLocal() as db:
+        o = db.get(Order, order_id)
+        o.cancellation_deadline = datetime.now(timezone.utc) - timedelta(seconds=seconds_past)
+        db.commit()

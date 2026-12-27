@@ -6,7 +6,7 @@ from app.agent.gates import is_explicit_confirmation
 from app.core.db import SessionLocal
 from app.models import Dish, Notification, Order, Restaurant, User, utcnow
 from app.services import alternatives, language, recommendations
-from .helpers import closed_restaurant, find_dish, q
+from .helpers import closed_restaurant, expire_window, find_dish, q
 
 
 # ---------- helpers ----------
@@ -55,12 +55,12 @@ def test_notifications_follow_real_status_changes_only(api):
     assert n["latest"]["status"] == "PLACED" and n["latest"]["read"] is False
     # polling again does not duplicate
     assert api.get(tok, "/api/notifications").json()["unread_count"] == 1
-    age_order(o["order_id"], 130)                                             # two real transitions elapse
+    expire_window(o["order_id"])                                              # the 3-minute window really ends
     n = api.get(tok, "/api/notifications").json()
-    assert [i["status"] for i in n["items"]][:2] == ["PREPARING", "ACCEPTED"]
-    assert n["latest"]["message"] == f"Order #{o['order_id']} is preparing"
-    assert n["unread_count"] == 3
-    assert api.get(tok, "/api/notifications").json()["unread_count"] == 3     # idempotent
+    assert [i["status"] for i in n["items"]][:2] == ["AWAITING_ACCEPTANCE", "PLACED"]
+    assert n["latest"]["message"] == f"Order #{o['order_id']} is waiting for restaurant confirmation"
+    assert n["unread_count"] == 2
+    assert api.get(tok, "/api/notifications").json()["unread_count"] == 2     # idempotent
 
 
 def test_notifications_read_unread_and_isolation(api):
@@ -78,7 +78,7 @@ def test_notifications_read_unread_and_isolation(api):
     assert api.post(a, "/api/notifications/read", {"order_id": oa["order_id"]}).json()["unread_count"] == 0
     assert api.get(a, "/api/notifications").json()["items"][0]["read"] is True
     assert api.get(b, "/api/notifications").json()["unread_count"] == 1       # b untouched
-    age_order(ob["order_id"], 70)
+    expire_window(ob["order_id"])
     assert api.get(b, "/api/notifications").json()["unread_count"] == 2
     assert api.post(b, "/api/notifications/read", {}).json()["unread_count"] == 0   # mark all
     assert api.get(tok := a, "/api/notifications").json()["unread_count"] == 0
@@ -107,9 +107,14 @@ def test_delivered_flow_emits_each_stage_once(api):
     tok = api.token()
     did, _ = veg_dish(nth=2)
     o = place(api, tok, did)
+    expire_window(o["order_id"])
+    api.get(tok, "/api/notifications")
+    with SessionLocal() as db:
+        from app.services import orders as _orders
+        _orders.accept(db, o["order_id"])
     age_order(o["order_id"], 60 * 6)
     items = api.get(tok, "/api/notifications").json()["items"]
-    assert sorted(i["status"] for i in items) == sorted(["PLACED", "ACCEPTED", "PREPARING", "OUT_FOR_DELIVERY", "DELIVERED"])
+    assert sorted(i["status"] for i in items) == sorted(["PLACED", "AWAITING_ACCEPTANCE", "PREPARING", "OUT_FOR_DELIVERY", "DELIVERED"])
     assert api.get(tok, f"/api/orders/{o['order_id']}").json()["status"] == "DELIVERED"
 
 
