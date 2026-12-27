@@ -1,4 +1,4 @@
-import type { Cart, FavoritesData, NotificationsData, Order, Recommendation, User, VoiceConfig } from "@/types";
+import type { Cart, FavoritesData, NotificationsData, Order, Preferences, Recommendation, User, VoiceConfig } from "@/types";
 
 const BASE = (import.meta.env.VITE_API_URL as string | undefined) ?? "";
 let token: string | null = localStorage.getItem("twiggy_token");
@@ -40,6 +40,9 @@ export const api = {
   setFavorite: (kind: "restaurant" | "dish", id: string, on: boolean) =>
     req<{ favorite: boolean }>(`/api/favorites/${kind === "dish" ? "dishes" : "restaurants"}/${id}`, { method: on ? "PUT" : "DELETE" }),
   recommendations: () => req<Recommendation>("/api/recommendations"),
+  preferences: () => req<Preferences>("/api/preferences"),
+  setPreferences: (b: { likes?: string[]; dislikes?: string[] }) => req<Preferences>("/api/preferences", { method: "PUT", body: JSON.stringify(b) }),
+  resetPreferences: () => req<Preferences>("/api/preferences", { method: "DELETE" }),
   voiceConfig: () => req<VoiceConfig>("/api/voice/config"),
   /** One recorded utterance -> transcript. Audio goes to OUR backend; the Deepgram key never reaches the browser. */
   transcribe: async (blob: Blob): Promise<{ transcript: string }> => {
@@ -74,6 +77,28 @@ export async function streamChat(message: string, conversationId: string | null,
       const chunk = buf.slice(0, i); buf = buf.slice(i + 2);
       const ev = /^event: (.*)$/m.exec(chunk)?.[1]; const data = /^data: (.*)$/m.exec(chunk)?.[1];
       if (ev && data) onEvent(ev, JSON.parse(data));
+    }
+  }
+}
+
+/** Live order updates (SSE over fetch so the normal Bearer header is used; the token is never put in a URL).
+ *  Resolves when the server ends the stream; throws if it can't connect. `lastId` resumes after a disconnect. */
+export async function streamOrders(onEvent: (ev: string, data: any, id: number | null) => void, lastId: number | null, signal: AbortSignal) {
+  const r = await fetch(BASE + "/api/orders/events", {
+    signal, headers: { Authorization: `Bearer ${token}`, Accept: "text/event-stream", ...(lastId != null ? { "Last-Event-ID": String(lastId) } : {}) },
+  });
+  if (!r.ok || !r.body) throw new ApiError("STREAM", `Live updates unavailable (${r.status})`, r.status);
+  if (!(r.headers.get("content-type") ?? "").includes("text/event-stream")) throw new ApiError("STREAM", "Live updates unavailable", 0);
+  const reader = r.body.getReader(); const dec = new TextDecoder(); let buf = "";
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) return;
+    buf += dec.decode(value, { stream: true });
+    let i: number;
+    while ((i = buf.indexOf("\n\n")) >= 0) {
+      const chunk = buf.slice(0, i); buf = buf.slice(i + 2);
+      const ev = /^event: (.*)$/m.exec(chunk)?.[1]; const data = /^data: (.*)$/m.exec(chunk)?.[1]; const id = /^id: (\d+)$/m.exec(chunk)?.[1];
+      if (ev && data) onEvent(ev, JSON.parse(data), id ? Number(id) : null);
     }
   }
 }

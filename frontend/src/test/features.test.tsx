@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 vi.mock("@/services/api", () => {
   class ApiError extends Error { constructor(public code: string, message: string, public status: number) { super(message); } }
   return {
-    ApiError, getToken: () => "t", setToken: () => {},
+    ApiError, getToken: () => "t", setToken: () => {}, streamOrders: vi.fn(() => Promise.reject(new Error("sse off"))),
     api: {
       orders: vi.fn(), cancelOrder: vi.fn(), markRead: vi.fn(), notifications: vi.fn(), favorites: vi.fn(), setFavorite: vi.fn(),
       recommendations: vi.fn(), voiceConfig: vi.fn(), transcribe: vi.fn(), speak: vi.fn(), updateMe: vi.fn(),

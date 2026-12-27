@@ -7,7 +7,7 @@ from ..core.config import get_settings
 from ..core.errors import DomainError
 from ..models import Cart, Confirmation, Order, OrderItem, User, utcnow
 from . import cart as cart_svc
-from . import notifications
+from . import notifications, preferences
 from .catalog import default_address
 
 # Orders placed before the cancellation window existed (cancellation_deadline IS NULL) keep this legacy timer flow.
@@ -101,6 +101,7 @@ def place(db: Session, user: User, confirmation_id: str, acknowledge_high_value:
     cart.budget_override = None
     cart.version += 1
     db.commit()
+    preferences.refresh_safely(db, user)
     return order_view(order)
 
 
@@ -244,6 +245,7 @@ def cancel(db: Session, user: User, order_id: str) -> dict:
         if res.rowcount == 1:
             _record(db, o, "CANCELLED", now)
             db.commit()
+            preferences.refresh_safely(db, user)
             return order_view(o)
         db.refresh(o)
     st, legacy = o.status, o.cancellation_deadline is None

@@ -196,3 +196,14 @@ class Favorite(Base):
     __table_args__ = (UniqueConstraint("user_id", "restaurant_id", name="uq_fav_user_restaurant"),
                       UniqueConstraint("user_id", "dish_id", name="uq_fav_user_dish"),
                       CheckConstraint("(restaurant_id IS NOT NULL) <> (dish_id IS NOT NULL)", name="ck_fav_exactly_one"))
+
+
+class UserPreference(Base):
+    """Per-user preference memory. `learned` is a deterministic snapshot recomputed (idempotently) from the user's
+    non-cancelled orders since `reset_at`; `explicit` holds what the user told us (likes/dislikes)."""
+    __tablename__ = "user_preferences"
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    learned: Mapped[dict] = mapped_column(JSON, default=dict)
+    explicit: Mapped[dict] = mapped_column(JSON, default=dict)
+    reset_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)

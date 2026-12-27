@@ -7,7 +7,7 @@ from collections import Counter
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 from ..models import Dish, Order, Restaurant, User
-from . import guardrails
+from . import guardrails, preferences
 from .cart import delivery_fee
 
 PROMPT = "Would you like to order your usual?"
@@ -24,10 +24,14 @@ def _basket(db: Session, user: User, order: Order, budget: int | None):
     if not r.is_open:
         return None, f"{r.name} is closed right now"
     items, skipped = [], []
+    dl = preferences.dislikes(db, user)
     for oi in order.items:
         d = db.get(Dish, oi.dish_id)
         if d is None or d.restaurant_id != r.id:
             skipped.append({"name": oi.name, "reason": "no longer on the menu"})
+            continue
+        if preferences.is_disliked(d.name, dl):
+            skipped.append({"name": oi.name, "reason": "you said you dislike this"})
             continue
         v = guardrails.check_dish(user.diet, user.allergens, d)
         if not v.ok:

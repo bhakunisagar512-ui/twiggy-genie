@@ -9,7 +9,7 @@ from ..core.db import SessionLocal
 from ..core.logging import USER_MESSAGES, log_agent_failure
 from ..core.mcp_url import validate_mcp_url
 from ..models import Conversation, Message, User
-from ..services import favorites, language, recommendations
+from ..services import favorites, language, preferences, recommendations
 from .loop import run_turn
 from .mcp_client import get_tools, mcp_session
 from .prompts import SYSTEM, user_context
@@ -60,7 +60,7 @@ def _context_extra(user_id: str) -> str:
     try:
         with SessionLocal() as db:
             u = db.get(User, user_id)
-            return " ".join(x for x in (recommendations.compact_for_agent(db, u), favorites.compact_for_agent(db, u)) if x)
+            return " ".join(x for x in (recommendations.compact_for_agent(db, u), favorites.compact_for_agent(db, u), preferences.compact_for_agent(db, u)) if x)
     except Exception:
         log.warning("context extras unavailable", exc_info=False)
         return ""

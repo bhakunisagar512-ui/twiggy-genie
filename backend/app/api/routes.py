@@ -9,7 +9,7 @@ from ..core.errors import DomainError
 from ..models import Address, Conversation, Dish, Message, User
 from ..schemas.api import *
 from ..services import (alternatives, auth, cart as cart_svc, catalog, favorites, guardrails, language, notifications, orders,
-                        recommendations, voice)
+                        preferences, recommendations, voice)
 from .deps import current_user
 
 router = APIRouter(prefix="/api")
@@ -156,6 +156,34 @@ def list_orders(u: User = Depends(current_user), db: Session = Depends(get_db)):
     return orders.list_orders(db, u, 30)
 
 
+def _sse(uid: str, oid: str | None, request: Request, last_event_id: str | None, last: int | None):
+    from ..services import live
+    live.check_access(uid, oid)
+    raw = last_event_id if last_event_id not in (None, "") else (str(last) if last is not None else None)
+    try:
+        after = max(0, int(raw)) if raw is not None else None
+    except ValueError:
+        after = None
+    if live.OPEN_STREAMS[uid] >= live.MAX_STREAMS_PER_USER:
+        raise DomainError("TOO_MANY_STREAMS", "Too many live connections; close another tab", 429)
+    return StreamingResponse(live.event_stream(uid, oid, after, request.is_disconnected), media_type="text/event-stream",
+                             headers={"Cache-Control": "no-cache, no-transform", "X-Accel-Buffering": "no", "Connection": "keep-alive"})
+
+
+@router.get("/orders/events")
+async def orders_events(request: Request, last_event_id: str | None = Header(None, alias="Last-Event-ID"),
+                        last: int | None = Query(None, ge=0), u: User = Depends(current_user)):
+    """Live updates for ALL of the user's active orders (SSE). Auth: normal Bearer header (use fetch, not EventSource)."""
+    return _sse(u.id, None, request, last_event_id, last)
+
+
+@router.get("/orders/{oid}/events")
+async def order_events(oid: str, request: Request, last_event_id: str | None = Header(None, alias="Last-Event-ID"),
+                       last: int | None = Query(None, ge=0), u: User = Depends(current_user)):
+    """Live updates for one of the user's orders (SSE); 404 for anyone else's order."""
+    return _sse(u.id, oid, request, last_event_id, last)
+
+
 @router.get("/orders/{oid}")
 def get_order(oid: str, u: User = Depends(current_user), db: Session = Depends(get_db)):
     return orders.track(db, u, oid)
@@ -270,6 +298,22 @@ def fav_dish(did: str, u: User = Depends(current_user), db: Session = Depends(ge
 @router.delete("/favorites/dishes/{did}")
 def unfav_dish(did: str, u: User = Depends(current_user), db: Session = Depends(get_db)):
     return favorites.remove(db, u, "dish", did)
+
+
+# ---- preference memory ----
+@router.get("/preferences")
+def get_preferences(u: User = Depends(current_user), db: Session = Depends(get_db)):
+    return preferences.view(db, u)
+
+
+@router.put("/preferences")
+def put_preferences(body: PreferencesIn, u: User = Depends(current_user), db: Session = Depends(get_db)):
+    return preferences.set_explicit(db, u, body.likes, body.dislikes)
+
+
+@router.delete("/preferences")
+def reset_preferences(u: User = Depends(current_user), db: Session = Depends(get_db)):
+    return preferences.reset(db, u)
 
 
 # ---- recommendations & alternatives ----

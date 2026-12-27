@@ -64,3 +64,8 @@ class SpeakIn(BaseModel):
 class NotifReadIn(BaseModel):
     ids: list[int] | None = None
     order_id: str | None = None
+
+
+class PreferencesIn(BaseModel):
+    likes: list[str] | None = Field(default=None, max_length=20)
+    dislikes: list[str] | None = Field(default=None, max_length=20)

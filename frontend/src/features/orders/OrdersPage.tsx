@@ -5,6 +5,7 @@ import { PageHeader } from "@/components/PageHeader";
 import { CancelCountdown } from "@/components/CancelCountdown";
 import { useLang, useT } from "@/contexts/AppContext";
 import { api } from "@/services/api";
+import { useLiveOrders } from "@/hooks/useLiveOrders";
 import { t as tr, type Key } from "@/lib/i18n";
 import { cn, inr } from "@/lib/utils";
 import type { NotificationsData, Order } from "@/types";
@@ -23,7 +24,14 @@ export function OrdersPage({ version, notifications, onRead, focusOrderId, order
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState<{ ok: boolean; text: string } | null>(null);
   const load = () => api.orders().then(setOrders).catch(() => setOrders((o) => o ?? []));
-  useEffect(() => { load(); const i = setInterval(load, 4000); return () => clearInterval(i); }, [version]);
+  // Server-pushed updates (SSE). Polling stays as the fallback: fast while the stream is down, a slow safety net while it is up.
+  const merge = (incoming: Order[]) => setOrders((prev) => {
+    const map = new Map((prev ?? []).map((o) => [o.order_id, o]));
+    incoming.forEach((o) => map.set(o.order_id, o));
+    return [...map.values()].sort((x, y) => y.placed_at.localeCompare(x.placed_at));
+  });
+  const live = useLiveOrders((os) => merge(os));
+  useEffect(() => { load(); const i = setInterval(load, live === "live" ? 60000 : 4000); return () => clearInterval(i); }, [version, live]);
   useEffect(() => { if (!controlled && focusOrderId) setLocal(focusOrderId); }, [focusOrderId]);
   const doCancel = (id: string) => {
     setBusy(true); setNote(null);
@@ -38,7 +46,8 @@ export function OrdersPage({ version, notifications, onRead, focusOrderId, order
   const selUnread = sel ? unreadFor(sel.order_id) : 0;
   useEffect(() => { if (sel && selUnread > 0) onRead?.(sel.order_id); }, [sel?.order_id, selUnread]);
 
-  const shell = (body: React.ReactNode) => (<div className="flex h-full flex-col"><PageHeader title={sel ? t("orderTracking") : t("yourOrders")} /><div className="min-h-0 flex-1">{body}</div></div>);
+  const liveTag = <span data-testid="live-indicator" data-state={live} className={cn("mr-2 inline-flex items-center gap-1 text-xs font-medium", live === "live" ? "text-emerald-600" : "text-slate-400")}><span className={cn("h-2 w-2 rounded-full", live === "live" ? "bg-emerald-500" : "bg-slate-300")} />{live === "live" ? "Live" : "Updating…"}</span>;
+  const shell = (body: React.ReactNode) => (<div className="flex h-full flex-col"><PageHeader title={sel ? t("orderTracking") : t("yourOrders")} right={liveTag} /><div className="min-h-0 flex-1">{body}</div></div>);
   if (!orders) return shell(<div className="p-8 text-slate-400">Loading orders…</div>);
   if (!orders.length) return shell(<div className="flex h-full flex-col items-center justify-center px-6 text-center text-slate-400"><PackageSearch className="mb-2 h-10 w-10" />{t("noOrders")}</div>);
   const groups: [Key, Order[]][] = [

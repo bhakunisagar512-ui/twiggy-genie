@@ -147,7 +147,7 @@ def codes(results):
 def test_runs_on_postgres(Session):
     with Session() as db:
         assert db.execute(text("select version()")).scalar().startswith("PostgreSQL")
-        assert db.execute(text("select version_num from alembic_version")).scalar() == "0003"
+        assert db.execute(text("select version_num from alembic_version")).scalar() == "0004"   # head: 0004 adds user_preferences
         cols = {r[0]: (r[1], r[2]) for r in db.execute(text(
             "select column_name, data_type, is_nullable from information_schema.columns where table_name='orders' and column_name in ('cancellation_deadline','accepted_at')"))}
         assert cols == {"cancellation_deadline": ("timestamp with time zone", "YES"), "accepted_at": ("timestamp with time zone", "YES")}

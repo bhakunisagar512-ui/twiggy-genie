@@ -7,6 +7,7 @@ import { cn } from "@/lib/utils";
 import { PageHeader } from "@/components/PageHeader";
 import { LanguageSwitch } from "@/components/LanguageSwitch";
 import { useT } from "@/contexts/AppContext";
+import { PreferencesCard } from "./PreferencesCard";
 import type { Diet, Language, User } from "@/types";
 
 const DIETS: { v: Diet; l: string }[] = [{ v: "veg", l: "Vegetarian" }, { v: "nonveg", l: "Non-veg" }, { v: "jain", l: "Jain" }, { v: "eggetarian", l: "Eggetarian" }];
@@ -46,6 +47,7 @@ export function ProfilePage({ user, onSaved }: { user: User; onSaved: (u: User) 
         <div className="text-xs text-slate-500">Address: {user.address ? `${user.address.line1}, ${user.address.city}` : "—"}</div>
         <div className="flex items-center gap-3"><Button onClick={save}>Save preferences</Button><span className="text-sm text-slate-500">{msg}</span></div>
       </Card>
+      <PreferencesCard />
     </div></div>
   );
 }

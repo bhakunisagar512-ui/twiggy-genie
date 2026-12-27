@@ -17,3 +17,20 @@ export interface FavoritesData { restaurants: FavRestaurant[]; dishes: FavDish[]
 export interface Usual { restaurant_id: string; restaurant_name: string; items: { dish_id: string; name: string; quantity: number; unit_price: number }[]; subtotal: number; delivery_fee: number; total: number; times_ordered: number; basis: "frequent" | "last_order"; skipped: { name: string; reason: string }[] }
 export interface Recommendation { has_history: boolean; prompt: string; usual: Usual | null; unavailable_reason: string | null }
 export interface VoiceConfig { stt: boolean; tts: { en: boolean; hi: boolean }; tts_hindi_fallback: string }
+
+export interface PrefStat { strength: "emerging" | "established" | "strong"; orders?: number; times?: number }
+export interface Preferences {
+  learned: {
+    orders_considered: number;
+    restaurants: (PrefStat & { restaurant_id: string; name: string; orders: number })[];
+    cuisines: (PrefStat & { cuisine: string; orders: number })[];
+    dishes: (PrefStat & { dish_id: string; name: string; restaurant_name: string; times: number })[];
+    typical_order_total: { min: number; median: number; max: number } | null;
+    typical_dish_price: number | null; veg_share: number | null;
+  };
+  explicit: { likes: string[]; dislikes: string[] };
+  reset_at: string | null;
+  profile: { diet: string; allergens: string[]; default_budget: number | null };
+  note: string;
+  suggestions: { restaurant_id: string; restaurant_name: string; dish_id: string; dish_name: string; price: number; reason: string }[];
+}
