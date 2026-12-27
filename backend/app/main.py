@@ -8,10 +8,13 @@ from .api.routes import router
 from .core.config import get_settings
 from .core.db import SessionLocal
 from .core.errors import DomainError
+from .core.logging import install as install_logging
+from .core.mcp_url import McpConfigError, validate_mcp_url
 from .mcp.server import bearer_from_headers, mcp
 from .services import auth
 from .simulator import run_simulator
 
+install_logging()
 log = logging.getLogger("twiggy")
 _mcp_asgi = mcp.streamable_http_app()
 
@@ -23,6 +26,10 @@ async def lifespan(app: FastAPI):
         log.error("CONFIG PROBLEM: %s", p)
         if s.environment == "production":
             raise RuntimeError(p)
+    try:
+        validate_mcp_url(s.mcp_server_url, s)
+    except McpConfigError as e:  # do not crash REST/MCP; Genie chat refuses to run until fixed
+        log.error("MCP_SERVER_URL rejected, Genie chat disabled: %s", e)
     if s.environment == "production" and not s.anthropic_api_key:
         log.warning("ANTHROPIC_API_KEY not set: Genie chat disabled, MCP/REST still work")
     sim = asyncio.create_task(run_simulator()) if s.sim_enabled else None

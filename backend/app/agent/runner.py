@@ -1,15 +1,19 @@
 """Persistence + streaming wrapper around the agent loop (one call = one user turn)."""
 import asyncio
+import logging
 from typing import AsyncIterator
 from anthropic import AsyncAnthropic
 from sqlalchemy import select
 from ..core.config import get_settings
 from ..core.db import SessionLocal
+from ..core.logging import USER_MESSAGES, log_agent_failure
+from ..core.mcp_url import validate_mcp_url
 from ..models import Conversation, Message, User
 from .loop import run_turn
 from .mcp_client import get_tools, mcp_session
 from .prompts import SYSTEM, user_context
 
+log = logging.getLogger("twiggy.agent")
 _client: AsyncAnthropic | None = None
 
 
@@ -83,21 +87,23 @@ async def stream_chat(user_id: str, token: str, text: str, conversation_id: str 
             history.append({"role": "user", "content": text})
             system = [{"type": "text", "text": SYSTEM, "cache_control": {"type": "ephemeral"}},
                       {"type": "text", "text": user_context(user, next(reversed(state.get("previews", {})), None))}]
-            url = mcp_url or s.mcp_server_url
             try:
+                url = validate_mcp_url(mcp_url or s.mcp_server_url)  # never send the user's token to an unexpected host
                 async with mcp_session(url, token) as session:
                     tools = await get_tools(session, url)
                     result = await run_turn(client=client or get_client(), session=session, tools=tools, system=system,
                                             messages=history, state=state, turn=turn, user_text=text, emit=emit)
             except Exception as e:
-                msg = f"Sorry, something went wrong reaching the ordering service ({type(e).__name__}). Please try again."
+                category = log_agent_failure(log, e, user_id=user_id, conversation_id=conv.id, turn=turn)
+                msg = USER_MESSAGES[category]
                 await emit("error", {"message": msg})
                 result = {"rows": [{"role": "assistant", "content": [{"type": "text", "text": msg}]}], "text": msg,
                           "trace": [], "usage": {}, "tool_calls": [], "truncated": False}
             await asyncio.to_thread(_save, conv.id, turn, text, result, state, not rows)
             await emit("done", {"conversation_id": conv.id, "usage": result["usage"], "text": result["text"]})
         except Exception as e:  # last-resort
-            await emit("error", {"message": f"{type(e).__name__}: {e}"})
+            log_agent_failure(log, e, user_id=user_id, stage="stream_chat")
+            await emit("error", {"message": USER_MESSAGES["other"]})
         finally:
             await q.put(None)
 

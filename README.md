@@ -116,6 +116,7 @@ Honest caveats: single run per intent (LLM non-determinism), 15 distinct request
 2. **Render**: New → Blueprint from this repo (`render.yaml`). Set `DATABASE_URL`, `ANTHROPIC_API_KEY`, `MCP_SERVER_URL=https://<service>.onrender.com/mcp`, `FRONTEND_URL=<vercel url>`. `preDeployCommand` runs migrations + seeding.
 3. **Vercel**: import `frontend/`, set `VITE_API_URL=https://<service>.onrender.com`, deploy.
 `preDeployCommand` in `render.yaml` is only available on paid Render instance types; on the free plan run `python -m scripts.seed` once from a Render shell (or locally with the Neon `DATABASE_URL`) instead. The seed is idempotent and takes ~15 s against Neon.
+**Token-safety rule:** Genie sends the *user's* bearer token to `MCP_SERVER_URL`, so the app refuses any URL that is not this backend's own origin (`PUBLIC_BASE_URL`, or Render's automatic `RENDER_EXTERNAL_URL`), requires `https` and the exact path `/mcp` in production, and never follows redirects. A rejected URL disables Genie chat (REST/MCP keep working) and is logged at startup. Set `MCP_SERVER_URL=https://<your-service>.onrender.com/mcp` — never a guessed placeholder hostname.
 Not deployed in this repository snapshot — no Render/Vercel/Neon credentials were available; the config files are provided but untested against those platforms.
 
 ## Known limitations

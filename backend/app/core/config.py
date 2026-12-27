@@ -12,6 +12,8 @@ class Settings(BaseSettings):
     jwt_algorithm: str = "HS256"
     access_token_expire_minutes: int = 1440
     mcp_server_url: str = "http://localhost:8000/mcp"
+    public_base_url: str = ""        # this backend's own public origin (e.g. https://api.example.com); optional on Render
+    render_external_url: str = ""    # set automatically by Render (RENDER_EXTERNAL_URL)
     frontend_url: str = "http://localhost:5173"
     environment: str = "development"
 
