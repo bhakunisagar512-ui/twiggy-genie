@@ -19,7 +19,7 @@
 | REST API | `app/api/routes.py` | Auth, profile, catalogue, cart, orders, chat (SSE), conversations. |
 | MCP server | `app/mcp/server.py` | Official Python SDK `FastMCP`, Streamable HTTP, stateless, 8 typed tools (`outputSchema` from Pydantic models in `schemas/mcp_out.py`). Mounted at `/mcp` by `MCPGate` in `main.py`. |
 | Genie agent | `app/agent/` | Claude tool-calling loop. Connects to `/mcp` **as an MCP client with the user's own bearer token**, so Genie and external assistants use identical tools. No agent-only commerce functions exist. |
-| Simulator | `app/simulator/` + `orders.advance` | asyncio task advancing orders; `track_order`/`cancel_order` also advance lazily, so correctness never depends on the background task. |
+| Simulator | `app/simulator/` + `orders.advance/expire/accept` | asyncio task that reconciles expired cancellation windows, plays the simulated restaurant (explicit `accept` after `SIM_ACCEPT_SECONDS`) and advances later stages; reads (`track_order`, `cancel_order`, notification polls) also reconcile lazily, so correctness never depends on the background task. |
 | Frontend | `frontend/` | React/Vite/Tailwind/shadcn-style UI; consumes REST + SSE only. |
 
 ## Authentication & user isolation
