@@ -107,5 +107,7 @@ async def run_turn(*, client, session, tools, system, messages: list[dict], stat
 def _track_state(name, args, data, err, state, turn):
     if name == "preview_order" and err is None and isinstance(data, dict) and data.get("confirmation_id"):
         state.setdefault("previews", {})[data["confirmation_id"]] = turn
+    if name == "place_order" and err is None:
+        state.setdefault("previews", {}).pop(args.get("confirmation_id"), None)  # consumed: no longer pending
     if name == "place_order" and err and "HIGH_VALUE_ACK_REQUIRED" in err and args.get("confirmation_id"):
         state.setdefault("hv_pending", {})[args["confirmation_id"]] = turn

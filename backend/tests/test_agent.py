@@ -187,3 +187,37 @@ def test_conversation_isolation(server, api):
     _, d2 = chat(server, api, b, "hi", FakeClient(lambda m: [txt("hello")]), d1["conversation_id"])
     assert d2["conversation_id"] != d1["conversation_id"]
     assert api.get(b, f"/api/conversations/{d1['conversation_id']}").status_code == 404
+
+
+def test_confirmation_id_survives_history_compression(server, api):
+    """Regression: after >AGENT_HISTORY_FULL_TURNS turns the preview's tool exchange is collapsed to text;
+    the pending confirmation_id must still reach the model (via the per-user context) so 'yes' places the order."""
+    import re
+    tok = api.token("veg", [], "Bengaluru", 1000)
+    d, _ = find_dish("Bengaluru", lambda d: d.veg_type == "veg" and not d.allergens and d.price < 250)
+    api.post(tok, "/api/cart/items", {"dish_id": d})
+    before = order_count()
+
+    def p_preview(msgs):
+        return [tu("preview_order")] if isinstance(msgs[-1]["content"], str) else [txt("Preview above. Confirm?")]
+    _, done = chat(server, api, tok, "show preview", FakeClient(p_preview))
+    conv = done["conversation_id"]
+    for i in range(4):  # push the preview turn out of the full-history window
+        chat(server, api, tok, f"just chatting {i}", FakeClient(lambda m: [txt("ok")]), conv)
+    seen = {}
+
+    def p_yes(msgs):
+        if isinstance(msgs[-1]["content"], str):
+            seen["history_has_id"] = "cf_" in json.dumps(msgs)
+            sys_txt = " ".join(b["text"] for b in fc.calls[-1]["system"])
+            cid = re.search(r"confirmation_id=(cf_[\w-]+)", sys_txt).group(1)
+            return [tu("place_order", confirmation_id=cid)]
+        return [txt("Placed.")]
+    fc = FakeClient(p_yes)
+    evs, _ = chat(server, api, tok, "yes, place the order", fc, conv)
+    assert seen["history_has_id"] is False          # history really was compressed
+    assert order_count() == before + 1              # ...and the order still went through
+    # consumed -> no longer advertised as pending
+    fc2 = FakeClient(lambda m: [txt("ok")])
+    chat(server, api, tok, "thanks", fc2, conv)
+    assert "confirmation_id=" not in " ".join(b["text"] for b in fc2.calls[0]["system"])

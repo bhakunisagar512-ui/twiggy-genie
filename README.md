@@ -10,7 +10,7 @@ AI food ordering through **any MCP-compatible assistant** (Claude Desktop, ChatG
 * Server-side single-use confirmation IDs bound to user + cart hash with expiry; >₹2000 needs a second confirmation.
 * Prompt-injection hardening (dataset has 8 poisoned restaurant descriptions), fail-safe allergen handling.
 * React UI: landing, auth, profile, streaming chat with live MCP tool trace, restaurant cards, confirmation card, live cart, order history & tracking.
-* Evaluation harness over the 40 supplied intents with deterministic checks, token/cost/latency tracking; 37 pytest tests.
+* Evaluation harness over the 40 supplied intents with deterministic checks, token/cost/latency tracking; 38 pytest tests.
 
 See [ARCHITECTURE.md](ARCHITECTURE.md) for design, data flow and why confirmation is enforced in code.
 
@@ -79,9 +79,9 @@ Interactive docs at `/docs`. Main routes: `POST /api/auth/{register,login}`, `GE
 
 ## Tests
 ```bash
-cd backend && python -m pytest -q        # 37 tests, real server + real DB (temp SQLite, migrations applied)
+cd backend && python -m pytest -q        # 38 tests, real server + real DB (temp SQLite, migrations applied)
 ```
-Covers auth (token/invalid/expired/isolation), restaurants/menus/ETA/closed restaurants/cart math/lifecycle, all 8 MCP tools over real Streamable HTTP incl. schemas & 401s, allergen (all 7)/diet/budget/expiry/invalid id/replay/concurrent replay/cart-change/closing restaurant/prompt-injection, and the agent loop (scripted model: basic order, multi-turn edit, ambiguous, confirmation gating, tool failure, unreachable MCP, iteration cap, conversation isolation).
+Covers auth (token/invalid/expired/isolation), restaurants/menus/ETA/closed restaurants/cart math/lifecycle, all 8 MCP tools over real Streamable HTTP incl. schemas & 401s, allergen (all 7)/diet/budget/expiry/invalid id/replay/concurrent replay/cart-change/closing restaurant/prompt-injection, and the agent loop (scripted model: basic order, multi-turn edit, ambiguous, confirmation gating, tool failure, unreachable MCP, iteration cap, conversation isolation, and `confirmation_id` surviving history compression).
 
 ## Evaluation
 ```bash
@@ -115,10 +115,11 @@ Honest caveats: single run per intent (LLM non-determinism), 15 distinct request
 1. **Neon**: create a project, copy the connection string → `DATABASE_URL` (the app rewrites `postgres(ql)://` to the psycopg3 driver).
 2. **Render**: New → Blueprint from this repo (`render.yaml`). Set `DATABASE_URL`, `ANTHROPIC_API_KEY`, `MCP_SERVER_URL=https://<service>.onrender.com/mcp`, `FRONTEND_URL=<vercel url>`. `preDeployCommand` runs migrations + seeding.
 3. **Vercel**: import `frontend/`, set `VITE_API_URL=https://<service>.onrender.com`, deploy.
+`preDeployCommand` in `render.yaml` is only available on paid Render instance types; on the free plan run `python -m scripts.seed` once from a Render shell (or locally with the Neon `DATABASE_URL`) instead. The seed is idempotent and takes ~15 s against Neon.
 Not deployed in this repository snapshot — no Render/Vercel/Neon credentials were available; the config files are provided but untested against those platforms.
 
 ## Known limitations
-* Not deployed/verified on Render/Vercel/Neon; Postgres path is covered by SQLAlchemy portability but the test suite and evaluation ran on SQLite.
+* Not deployed on Render/Vercel. The unit/integration suite and the 40-intent evaluation ran on SQLite; the Neon PostgreSQL path was verified separately with a 27-check REST/MCP smoke test and a 23-check live-agent test (migration `0001`, seed, order placement, replay rejection, isolation), but those scripts are not part of the repo.
 * The dataset has no ingredient lists; allergen safety relies on the structured tags plus conservative name keywords (may over-block, never under-block known tags). Unknown allergens fail safe (block).
 * Search is substring-based; restaurant names in the dataset don't always match their cuisine.
 * The Genie action gate only trusts a strict set of affirmatives ("yes", "confirm", "go ahead", "place the order"); "ok"/"sure" are deliberately not accepted.

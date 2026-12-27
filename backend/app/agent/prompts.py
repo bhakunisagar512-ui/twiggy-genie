@@ -16,6 +16,8 @@ Rules:
 Reply concisely (short bullets), prices in ₹."""
 
 
-def user_context(u) -> str:
+def user_context(u, pending_confirmation: str | None = None) -> str:
+    pend = (f" Pending order preview: confirmation_id={pending_confirmation} (already shown to the user; if they now say yes, "
+            "call place_order with it; if the cart changed since, preview again).") if pending_confirmation else ""
     return (f"User profile: diet={u.diet}; allergens={','.join(u.allergens) or 'none'}; city={u.city}; "
-            f"default budget={'₹' + str(u.default_budget) if u.default_budget else 'none'}.")
+            f"default budget={'₹' + str(u.default_budget) if u.default_budget else 'none'}." + pend)

@@ -82,7 +82,7 @@ async def stream_chat(user_id: str, token: str, text: str, conversation_id: str 
             history = build_messages(rows, turn, s.agent_history_full_turns)
             history.append({"role": "user", "content": text})
             system = [{"type": "text", "text": SYSTEM, "cache_control": {"type": "ephemeral"}},
-                      {"type": "text", "text": user_context(user)}]
+                      {"type": "text", "text": user_context(user, next(reversed(state.get("previews", {})), None))}]
             url = mcp_url or s.mcp_server_url
             try:
                 async with mcp_session(url, token) as session:

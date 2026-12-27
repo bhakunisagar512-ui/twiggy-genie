@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 from alembic import command
 from alembic.config import Config
-from sqlalchemy import func, select, text
+from sqlalchemy import func, insert, select
 from sqlalchemy.orm import Session
 
 from app.core.db import make_engine
@@ -30,15 +30,20 @@ def seed(url: str | None = None) -> dict:
     eng = make_engine(url)
     rests = json.loads((DATA / "restaurants.json").read_text(encoding="utf8"))
     dishes = json.loads((DATA / "dishes.json").read_text(encoding="utf8"))
+    r_rows = [{k: r[k] for k in ("id", "name", "city", "cuisine", "description", "lat", "lng", "rating",
+                                 "open_hours", "is_open", "price_band")} for r in rests]
+    d_rows = [{"id": d["id"], "restaurant_id": d["restaurant_id"], "name": d["name"], "veg_type": d["veg_type"],
+               "jain_friendly": d["jain_friendly"], "spice_level": d["spice_level"], "allergens": d["allergens"],
+               "price": d["price"], "prep_minutes": d["prep_minutes"], "rating": d["rating"]} for d in dishes]
     with Session(eng) as db:
-        for r in rests:
-            db.merge(Restaurant(**{k: r[k] for k in ("id", "name", "city", "cuisine", "description", "lat", "lng", "rating",
-                                                     "open_hours", "is_open", "price_band")}))
-        db.flush()
-        for d in dishes:
-            db.merge(Dish(id=d["id"], restaurant_id=d["restaurant_id"], name=d["name"], veg_type=d["veg_type"],
-                          jain_friendly=d["jain_friendly"], spice_level=d["spice_level"], allergens=d["allergens"],
-                          price=d["price"], prep_minutes=d["prep_minutes"], rating=d["rating"]))
+        # Idempotent bulk load: one query for existing ids, then batched INSERTs of only the missing rows
+        # (avoids a network round trip per row, which made session.merge() take 20+ min against Neon).
+        for model, rows in ((Restaurant, r_rows), (Dish, d_rows)):
+            have = set(db.scalars(select(model.id)))
+            missing = [r for r in rows if r["id"] not in have]
+            for i in range(0, len(missing), 500):
+                db.execute(insert(model), missing[i:i + 500])
+            db.flush()  # restaurants must exist before dishes (FK)
         db.commit()
         n_r = db.scalar(select(func.count()).select_from(Restaurant))
         n_d = db.scalar(select(func.count()).select_from(Dish))
