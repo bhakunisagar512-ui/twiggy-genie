@@ -188,3 +188,65 @@ def test_voice_transcript_uses_same_chat_pipeline(api, dg, server):
     assert is_explicit_confirmation("हाँ, ऑर्डर कर दो।")
     st = {"previews": {"cf_1": 4}}
     assert gate_tool_call("place_order", {"confirmation_id": "cf_1"}, st, 4, "yes place the order") is not None  # same turn
+
+
+# ---- diagnostic logging: class names only, never messages/keys/bodies/audio ----
+SECRET_MSG = "https://api.deepgram.com/v1/listen?token=" + KEY
+
+
+def _boom(exc):
+    def h(req):
+        raise exc
+    return h
+
+
+@pytest.mark.parametrize("inner,category", [
+    (__import__("socket").gaierror(-2, SECRET_MSG), "dns"),
+    (__import__("ssl").SSLCertVerificationError(1, SECRET_MSG), "tls"),
+    (ConnectionRefusedError(111, SECRET_MSG), "connection"),
+    (RuntimeError(SECRET_MSG), "connection"),   # bare ConnectError with an unrecognised cause: still a connection failure
+])
+def test_unreachable_logs_class_chain_and_category_only(api, dg, caplog, inner, category):
+    import logging
+    def h(req):
+        err = httpx.ConnectError(SECRET_MSG, request=req)
+        err.__cause__ = inner
+        raise err
+    dg["handler"] = h
+    caplog.set_level(logging.WARNING, logger="twiggy.voice")
+    r = post_audio(api, api.token(), data=b"AUDIO-BYTES-SECRET" * 20)
+    assert r.status_code == 502 and r.json() == {"error": {"code": "VOICE_UNREACHABLE", "message": "Could not reach the voice service"}}
+    recs = [x for x in caplog.records if x.name == "twiggy.voice"]
+    assert len(recs) == 1
+    line = recs[0].getMessage()
+    assert "deepgram stt failed" in line and "class=ConnectError" in line and f"category={category}" in line
+    assert "httpx.ConnectError <- " in line and type(inner).__name__ in line
+    for bad in (KEY, SECRET_MSG, "api.deepgram.com", "token=", "AUDIO-BYTES", "Authorization", "Bearer"):
+        assert bad not in line and bad not in str(recs[0].args)
+    assert recs[0].exc_info is None                                   # no traceback (tracebacks embed messages)
+
+
+def test_tts_failure_logs_too_and_status_codes_unchanged(api, dg, caplog):
+    import logging
+    caplog.set_level(logging.WARNING, logger="twiggy.voice")
+    dg["handler"] = _boom(httpx.ReadError(SECRET_MSG))
+    tok = api.token()
+    r = api.post(tok, "/api/voice/speak", {"text": "private user sentence", "language": "en"})
+    assert r.status_code == 502 and r.json()["error"]["code"] == "VOICE_UNREACHABLE"
+    dg["handler"] = _boom(httpx.ReadTimeout(SECRET_MSG))
+    r = api.post(tok, "/api/voice/speak", {"text": "private user sentence", "language": "en"})
+    assert r.status_code == 504 and r.json()["error"]["code"] == "VOICE_TIMEOUT"
+    lines = [x.getMessage() for x in caplog.records if x.name == "twiggy.voice"]
+    assert len(lines) == 2 and "deepgram tts failed" in lines[0] and "category=network_io" in lines[0] and "class=ReadTimeout" in lines[1]
+    assert not any("private user sentence" in l or KEY in l or SECRET_MSG in l for l in lines)
+
+
+def test_provider_http_errors_and_success_do_not_log_failures(api, dg, caplog):
+    import logging
+    caplog.set_level(logging.WARNING, logger="twiggy.voice")
+    tok = api.token()
+    dg["handler"] = ok_stt()
+    assert post_audio(api, tok).status_code == 200
+    dg["handler"] = lambda req: httpx.Response(401, json={"x": KEY})
+    assert post_audio(api, tok).status_code == 502
+    assert not [x for x in caplog.records if x.name == "twiggy.voice"]

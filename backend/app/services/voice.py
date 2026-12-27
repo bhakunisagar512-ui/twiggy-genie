@@ -4,13 +4,17 @@ STT: the browser records one utterance and POSTs it to /api/voice/transcribe; we
 pre-recorded endpoint (/v1/listen) which accepts WebM/Opus directly. TTS: /api/voice/speak proxies /v1/speak.
 Deepgram currently has NO Hindi TTS voice, so Hindi replies are spoken by the browser's own speech synthesis
 (the API reports this via /api/voice/config)."""
+import logging
 import re
+import socket
+import ssl
 import time
 from collections import defaultdict, deque
 import httpx
 from ..core.config import get_settings
 from ..core.errors import DomainError
 
+log = logging.getLogger("twiggy.voice")
 TTS_MAX_CHARS = 2000          # Deepgram's per-request limit
 _transport: httpx.AsyncBaseTransport | None = None   # tests inject httpx.MockTransport
 _hits: dict[str, deque] = defaultdict(deque)
@@ -38,6 +42,38 @@ def rate_limit(user_id: str) -> None:
     if len(q) >= s.voice_rate_per_minute:
         raise DomainError("VOICE_RATE_LIMITED", "Too many voice requests; please wait a moment", 429)
     q.append(now)
+
+
+def _chain(e: BaseException, limit: int = 6) -> list[BaseException]:
+    out: list[BaseException] = []
+    while e is not None and len(out) < limit and e not in out:
+        out.append(e)
+        e = e.__cause__ or e.__context__
+    return out
+
+
+def _category(chain: list[BaseException]) -> str:
+    """Only reliably identifiable categories; otherwise 'other'."""
+    if any(isinstance(x, socket.gaierror) for x in chain):
+        return "dns"
+    if any(isinstance(x, ssl.SSLError) for x in chain):
+        return "tls"
+    if any(isinstance(x, (ConnectionError, TimeoutError, OSError)) for x in chain) or any(
+            isinstance(x, (httpx.ConnectError, httpx.ConnectTimeout)) for x in chain):
+        return "connection"
+    if any(isinstance(x, httpx.ProxyError) for x in chain):
+        return "proxy"
+    if any(isinstance(x, (httpx.ReadError, httpx.WriteError, httpx.RemoteProtocolError, httpx.NetworkError)) for x in chain):
+        return "network_io"
+    return "other"
+
+
+def _log_failure(op: str, e: BaseException) -> None:
+    """Diagnostics for Render logs: class names only. Never the exception message, headers, bodies, audio or user data
+    (messages can embed URLs/hosts; classes cannot)."""
+    chain = _chain(e)
+    log.warning("deepgram %s failed: class=%s category=%s chain=%s", op, type(e).__name__, _category(chain),
+                " <- ".join(f"{type(x).__module__.split('.')[0]}.{type(x).__name__}" for x in chain))
 
 
 def _client() -> httpx.AsyncClient:
@@ -79,9 +115,11 @@ async def transcribe(audio: bytes, content_type: str, pref_language: str) -> dic
         async with _client() as c:
             r = await c.post(s.deepgram_base_url + "/v1/listen", params=params, content=audio,
                              headers={**_headers(), "Content-Type": content_type or "application/octet-stream"})
-    except httpx.TimeoutException:
+    except httpx.TimeoutException as e:
+        _log_failure("stt", e)
         raise DomainError("VOICE_TIMEOUT", "Voice service timed out", 504)
-    except httpx.HTTPError:
+    except httpx.HTTPError as e:
+        _log_failure("stt", e)
         raise DomainError("VOICE_UNREACHABLE", "Could not reach the voice service", 502)
     if r.status_code != 200:
         raise _provider_error(r)
@@ -125,9 +163,11 @@ async def speak(text: str, language: str) -> tuple[bytes, str]:
         async with _client() as c:
             r = await c.post(s.deepgram_base_url + "/v1/speak", params={"model": s.deepgram_tts_model, "encoding": "mp3"},
                              json={"text": t}, headers=_headers())
-    except httpx.TimeoutException:
+    except httpx.TimeoutException as e:
+        _log_failure("tts", e)
         raise DomainError("VOICE_TIMEOUT", "Voice service timed out", 504)
-    except httpx.HTTPError:
+    except httpx.HTTPError as e:
+        _log_failure("tts", e)
         raise DomainError("VOICE_UNREACHABLE", "Could not reach the voice service", 502)
     if r.status_code != 200:
         raise _provider_error(r)
